@@ -1,0 +1,69 @@
+/* Slate tokens. SPEC.md §4. Do not "improve" them. */
+
+:root {
+  --slate: #1A2421;
+  --board: #22302C;
+  --line: #3A4A45;
+  --chalk: #EEE9DA;
+  --muted: #AAB5AC;
+  --yellow: #F4D35E;
+  --pink: #F4A3A3;
+  --paper: #F7F1E1;
+  --pen: #24324A;
+  --puck-border: #0F1614;
+  --paper-rule: #D9E2EE;
+
+  --font-ui: "Atkinson Hyperlegible", sans-serif;
+  --font-caption: "Fraunces", serif;
+  --font-mono: "Space Mono", monospace;
+}
+
+@font-face {
+  font-family: "Fraunces";
+  src: url("/fonts/Fraunces-Italic.ttf") format("truetype");
+  font-weight: 500;
+  font-style: italic;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  src: url("/fonts/AtkinsonHyperlegible-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  src: url("/fonts/AtkinsonHyperlegible-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Space Mono";
+  src: url("/fonts/SpaceMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Space Mono";
+  src: url("/fonts/SpaceMono-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: block;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--chalk);
+  font-family: var(--font-ui);
+}

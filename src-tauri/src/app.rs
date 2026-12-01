@@ -1,0 +1,124 @@
+//! Setup, single instance, refuse elevated. See SPEC.md §7 and §16.
+
+use std::ffi::c_void;
+
+use windows::core::w;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, OpenMutexW, OpenProcessToken, MUTEX_ALL_ACCESS,
+};
+use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+
+use crate::tray;
+
+const MUTEX_NAME: windows::core::PCWSTR = w!("Local\\ChalkSingleInstance");
+
+/// Named mutex held for the life of the process.
+pub struct SingleInstanceGuard {
+    handle: isize,
+}
+
+unsafe impl Send for SingleInstanceGuard {}
+unsafe impl Sync for SingleInstanceGuard {}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            unsafe {
+                let _ = CloseHandle(HANDLE(self.handle as *mut c_void));
+            }
+        }
+    }
+}
+
+struct AppState {
+    _single_instance: SingleInstanceGuard,
+}
+
+pub fn run() {
+    if is_elevated() {
+        show_elevation_error();
+        std::process::exit(1);
+    }
+
+    let Some(guard) = ensure_single_instance() else {
+        std::process::exit(0);
+    };
+
+    let app = tauri::Builder::default()
+        .manage(AppState {
+            _single_instance: guard,
+        })
+        .setup(|app| {
+            tray::create(app.handle())?;
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Chalk");
+
+    app.run(|_app_handle, event| {
+        if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+            // No main window. Stay resident until Quit (app.exit sets a code).
+            if code.is_none() {
+                api.prevent_exit();
+            }
+        }
+    });
+}
+
+pub fn is_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(std::ptr::from_mut(&mut elevation).cast::<c_void>()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        );
+        let _ = CloseHandle(token);
+        ok.is_ok() && elevation.TokenIsElevated != 0
+    }
+}
+
+/// `None` means another instance already holds the mutex.
+pub fn ensure_single_instance() -> Option<SingleInstanceGuard> {
+    unsafe {
+        if let Ok(existing) = OpenMutexW(MUTEX_ALL_ACCESS, false, MUTEX_NAME) {
+            let _ = CloseHandle(existing);
+            return None;
+        }
+        let handle = CreateMutexW(None, true, MUTEX_NAME).ok()?;
+        Some(SingleInstanceGuard {
+            handle: handle.0 as isize,
+        })
+    }
+}
+
+fn show_elevation_error() {
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            w!("Chalk cannot run as administrator. Explorer will not drop files on it."),
+            w!("Chalk"),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_elevated;
+
+    #[test]
+    fn elevation_check_does_not_panic() {
+        let _ = is_elevated();
+    }
+}
