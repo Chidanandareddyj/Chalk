@@ -11,10 +11,8 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&quit])?;
 
-    let icon = app.default_window_icon().cloned().unwrap_or(TRAY_PNG);
-
     TrayIconBuilder::with_id("chalk")
-        .icon(icon)
+        .icon(TRAY_PNG)
         .menu(&menu)
         .tooltip("Chalk")
         .show_menu_on_left_click(true)

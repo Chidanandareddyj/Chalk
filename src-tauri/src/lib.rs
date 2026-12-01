@@ -1,4 +1,6 @@
 mod app;
+mod dpi;
+mod geometry;
 mod overlay;
 mod tray;
 

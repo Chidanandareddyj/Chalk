@@ -1,7 +1,9 @@
 //! Setup, single instance, refuse elevated. See SPEC.md §7 and §16.
 
 use std::ffi::c_void;
+use std::sync::Mutex;
 
+use tauri::Manager;
 use windows::core::w;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
@@ -10,6 +12,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
+use crate::geometry::Corner;
+use crate::overlay::window::Overlay;
 use crate::tray;
 
 const MUTEX_NAME: windows::core::PCWSTR = w!("Local\\ChalkSingleInstance");
@@ -34,6 +38,7 @@ impl Drop for SingleInstanceGuard {
 
 struct AppState {
     _single_instance: SingleInstanceGuard,
+    overlay: Mutex<Option<Overlay>>,
 }
 
 pub fn run() {
@@ -49,21 +54,32 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(AppState {
             _single_instance: guard,
+            overlay: Mutex::new(None),
         })
         .setup(|app| {
             tray::create(app.handle())?;
+            let overlay = Overlay::create(Corner::BottomRight).map_err(|err| {
+                std::io::Error::other(format!("failed to create puck overlay: {err}"))
+            })?;
+            *app.state::<AppState>().overlay.lock().unwrap() = Some(overlay);
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building Chalk");
 
-    app.run(|_app_handle, event| {
-        if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+    app.run(|app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { api, code, .. } => {
             // No main window. Stay resident until Quit (app.exit sets a code).
             if code.is_none() {
                 api.prevent_exit();
             }
         }
+        tauri::RunEvent::Exit => {
+            if let Some(overlay) = app_handle.state::<AppState>().overlay.lock().unwrap().take() {
+                overlay.destroy_all();
+            }
+        }
+        _ => {}
     });
 }
 
