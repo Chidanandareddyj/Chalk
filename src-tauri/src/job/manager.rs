@@ -692,7 +692,7 @@ const ASK_W: f32 = 340.0;
 const ASK_H: f32 = 250.0;
 const MORE_W: f32 = 440.0;
 const HINT_W: f32 = 300.0;
-const HINT_H: f32 = 132.0;
+const HINT_H: f32 = 124.0;
 const SETTINGS_W: f32 = 560.0;
 const SETTINGS_H: f32 = 480.0;
 

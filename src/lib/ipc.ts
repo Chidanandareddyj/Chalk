@@ -58,3 +58,11 @@ export function runMoreAction(action: ActionId) {
 export function submitQuestion(action: ActionId, params: JobParams) {
   return invoke("submit_question", { action, params });
 }
+
+export function openSettings() {
+  return invoke("open_settings_card");
+}
+
+export function setPaused(paused: boolean) {
+  return invoke("set_paused", { paused });
+}
