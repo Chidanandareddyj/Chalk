@@ -14,6 +14,10 @@ export function onUiHide(cb: () => void) {
   return listen("ui://hide", () => cb());
 }
 
+export function getCurrentCard() {
+  return invoke<UiShowPayload | null>("get_current_card");
+}
+
 export function cancelJob(id: string) {
   return invoke("cancel_job", { id });
 }

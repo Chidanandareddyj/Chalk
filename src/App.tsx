@@ -8,7 +8,7 @@ import type {
   Surface,
   UiShowPayload,
 } from "./window";
-import { onUiHide, onUiProgress, onUiShow } from "./lib/ipc";
+import { getCurrentCard, onUiHide, onUiProgress, onUiShow } from "./lib/ipc";
 import { ProgressCard } from "./cards/ProgressCard";
 import { DoneCard } from "./cards/DoneCard";
 import { ErrorCard } from "./cards/ErrorCard";
@@ -67,9 +67,11 @@ export default function App() {
   const [card, setCard] = useState<CardState | null>(() => demoState());
   const [elapsedMs, setElapsedMs] = useState(0);
   const jobIdRef = useRef<string | null>(null);
+  const stateTouchedRef = useRef(false);
 
   useEffect(() => {
     const unlistenShow = onUiShow((p: UiShowPayload) => {
+      stateTouchedRef.current = true;
       setCard({ surface: p.surface, payload: p.payload });
     });
     const unlistenProgress = onUiProgress((p: ProgressPayload) => {
@@ -80,9 +82,23 @@ export default function App() {
           prevJob && prevJob.jobId === p.jobId ? { ...prevJob, ...p } : p;
         return { surface: "progress", payload: merged };
       });
+      stateTouchedRef.current = true;
       setElapsedMs(p.elapsedMs);
     });
-    const unlistenHide = onUiHide(() => setCard(null));
+    const unlistenHide = onUiHide(() => {
+      stateTouchedRef.current = true;
+      setCard(null);
+    });
+    if (!new URLSearchParams(window.location.search).has("demo")) {
+      void getCurrentCard().then((p) => {
+        if (!p || stateTouchedRef.current) return;
+        setCard({ surface: p.surface, payload: p.payload });
+        if (p.surface === "progress") {
+          const prog = p.payload as ProgressPayload;
+          if (typeof prog.elapsedMs === "number") setElapsedMs(prog.elapsedMs);
+        }
+      }).catch(() => {});
+    }
     return () => {
       void unlistenShow.then((f) => f());
       void unlistenProgress.then((f) => f());

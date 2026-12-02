@@ -39,7 +39,7 @@ export function DoneCard({ job }: { job: DonePayload }) {
       <div className="done-sizes">
         <span className="mono old-size">
           {formatBytes(job.oldSizeBytes)}
-          <svg className="strike" width="82" height="8" viewBox="0 0 82 8" aria-hidden="true">
+          <svg className="strike" viewBox="0 0 82 8" preserveAspectRatio="none" aria-hidden="true">
             <path
               d="M1,5 Q40,1 80,4"
               stroke="var(--pink)"
