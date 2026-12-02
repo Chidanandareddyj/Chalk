@@ -122,13 +122,17 @@ impl ManagerState {
     }
 }
 
-/// Work for the single worker. More and Ask only show a card; Run is a job.
-enum Request {
+/// Conversion jobs share one worker so they execute in order.
+enum JobRequest {
     Run {
         action: ActionId,
         sources: Vec<PathBuf>,
         params: JobParams,
     },
+}
+
+/// Opening More or a question card is independent of the conversion queue.
+enum CardRequest {
     More {
         sources: Vec<PathBuf>,
     },
@@ -144,7 +148,8 @@ enum Request {
 #[derive(Clone)]
 pub struct JobManager {
     app: AppHandle,
-    tx: mpsc::UnboundedSender<Request>,
+    tx: mpsc::UnboundedSender<JobRequest>,
+    card_tx: mpsc::UnboundedSender<CardRequest>,
     state: Arc<Mutex<ManagerState>>,
     puck: Arc<AtomicIsize>,
     corner: Corner,
@@ -152,7 +157,8 @@ pub struct JobManager {
 
 impl JobManager {
     pub fn new(app: AppHandle, corner: Corner) -> Self {
-        let (tx, mut rx) = mpsc::unbounded_channel::<Request>();
+        let (tx, mut rx) = mpsc::unbounded_channel::<JobRequest>();
+        let (card_tx, mut card_rx) = mpsc::unbounded_channel::<CardRequest>();
         let state = Arc::new(Mutex::new(ManagerState::default()));
         let puck = Arc::new(AtomicIsize::new(0));
 
@@ -170,7 +176,7 @@ impl JobManager {
             while let Some(req) = rx.recv().await {
                 let puck = worker_puck.load(Ordering::Relaxed);
                 match req {
-                    Request::Run {
+                    JobRequest::Run {
                         action,
                         sources,
                         params,
@@ -209,10 +215,24 @@ impl JobManager {
                             s.active = None;
                         }
                     }
-                    Request::More { sources } => {
-                        show_more(&worker_app, worker_corner, &worker_state, sources);
+                }
+            }
+        });
+
+        // Card requests use a separate task. A conversion may occupy the job
+        // worker for minutes, but More and question cards still open now.
+        let card_state = state.clone();
+        let card_app = app.clone();
+        let card_puck = puck.clone();
+        let card_corner = corner;
+        rt.spawn(async move {
+            while let Some(req) = card_rx.recv().await {
+                let puck = card_puck.load(Ordering::Relaxed);
+                match req {
+                    CardRequest::More { sources } => {
+                        show_more(&card_app, card_corner, &card_state, sources);
                     }
-                    Request::Ask {
+                    CardRequest::Ask {
                         action,
                         sources,
                         in_more,
@@ -223,22 +243,22 @@ impl JobManager {
                                 .await
                                 .unwrap_or_default();
                         let payload = ask_payload(action, &sources, &facts, in_more);
-                        if let Ok(mut s) = worker_state.lock() {
+                        if let Ok(mut s) = card_state.lock() {
                             s.pending = Some(sources);
                         }
                         post_puck_state(puck, PuckState::Idle);
                         show(
-                            &worker_app,
-                            &worker_state,
+                            &card_app,
+                            &card_state,
                             UiShowPayload {
                                 surface: Surface::Ask,
                                 payload: serde_json::to_value(&payload).unwrap_or_default(),
                             },
                         );
                         if !in_more {
-                            crate::card_window::show_card(&worker_app, worker_corner, ASK_W, ASK_H);
+                            crate::card_window::show_card(&card_app, card_corner, ASK_W, ASK_H);
                         }
-                        crate::card_window::focus_card(&worker_app);
+                        crate::card_window::focus_card(&card_app);
                     }
                 }
             }
@@ -250,6 +270,7 @@ impl JobManager {
         Self {
             app,
             tx,
+            card_tx,
             state,
             puck,
             corner,
@@ -263,22 +284,27 @@ impl JobManager {
     /// Called from `IDropTarget::Drop`: only queues, never blocks.
     pub fn enqueue_drop(&self, outcome: DropOutcome) {
         let sources = outcome.paths;
-        let req = if outcome.action == ActionId::More {
-            Request::More { sources }
+        if outcome.action == ActionId::More {
+            if let Ok(mut state) = self.state.lock() {
+                state.pending = Some(sources.clone());
+            }
+            let _ = self.card_tx.send(CardRequest::More { sources });
         } else if crate::catalog::needs_question(outcome.action) {
-            Request::Ask {
+            if let Ok(mut state) = self.state.lock() {
+                state.pending = Some(sources.clone());
+            }
+            let _ = self.card_tx.send(CardRequest::Ask {
                 action: outcome.action,
                 sources,
                 in_more: false,
-            }
+            });
         } else {
-            Request::Run {
+            let _ = self.tx.send(JobRequest::Run {
                 action: outcome.action,
                 sources,
                 params: JobParams::default(),
-            }
-        };
-        let _ = self.tx.send(req);
+            });
+        }
     }
 
     pub fn current_card(&self) -> Option<UiShowPayload> {
@@ -316,20 +342,23 @@ impl JobManager {
         if !listed {
             return Err("That action isn't available for these files.".into());
         }
-        let req = if crate::catalog::needs_question(action) {
-            Request::Ask {
-                action,
-                sources,
-                in_more: true,
-            }
+        if crate::catalog::needs_question(action) {
+            self.card_tx
+                .send(CardRequest::Ask {
+                    action,
+                    sources,
+                    in_more: true,
+                })
+                .map_err(|e| e.to_string())
         } else {
-            Request::Run {
-                action,
-                sources,
-                params: JobParams::default(),
-            }
-        };
-        self.tx.send(req).map_err(|e| e.to_string())
+            self.tx
+                .send(JobRequest::Run {
+                    action,
+                    sources,
+                    params: JobParams::default(),
+                })
+                .map_err(|e| e.to_string())
+        }
     }
 
     /// The question card was answered. Bad answers come back as a short
@@ -342,7 +371,7 @@ impl JobManager {
         let facts = ask_facts(action, &sources);
         let params = validate_answer(action, &params, &facts)?;
         self.tx
-            .send(Request::Run {
+            .send(JobRequest::Run {
                 action,
                 sources,
                 params,
@@ -460,20 +489,23 @@ impl JobManager {
             let r = s.history.get(id).ok_or_else(|| "Unknown job".to_string())?;
             (r.action, r.sources.clone())
         };
-        let req = if crate::catalog::needs_question(action) {
-            Request::Ask {
-                action,
-                sources,
-                in_more: false,
-            }
+        if crate::catalog::needs_question(action) {
+            self.card_tx
+                .send(CardRequest::Ask {
+                    action,
+                    sources,
+                    in_more: false,
+                })
+                .map_err(|e| e.to_string())
         } else {
-            Request::Run {
-                action,
-                sources,
-                params: JobParams::default(),
-            }
-        };
-        self.tx.send(req).map_err(|e| e.to_string())
+            self.tx
+                .send(JobRequest::Run {
+                    action,
+                    sources,
+                    params: JobParams::default(),
+                })
+                .map_err(|e| e.to_string())
+        }
     }
 
     pub fn outputs_for(&self, primary: &str) -> Vec<PathBuf> {

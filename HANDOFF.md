@@ -4,6 +4,12 @@ Based on branch `fix-and-phase-5-6`. The HANDOFF bugs are fixed and Phases 5 and
 
 **Windows verification status for `finish-phases-7-8`:** The owner asked to skip the Phase 0–6 real-desktop checklist. `npm install` completed and `npm run tauri dev` compiled and launched the app on Windows, but the tray, Explorer drag/drop, conversions, DPI placement, Recycle Bin, and Task Manager checks below were not performed. Do not treat those unchecked items as passes.
 
+### `finish-phases-7-8` work in progress
+- More and question-card requests now use a separate UI task, so they can appear while the single conversion worker remains occupied. Windows interaction still needs verification.
+- The SVG grain from the mockups is now a shared Slate token used by board cards.
+- Windows AppX/MSIX square icons and StoreLogo now use the Slate mark instead of the Tauri logo. The tray and executable icons already use that same mark.
+- Still pending: nonblocking thumbnail decode, live wheel reflow on display/DPI changes, HEIC availability/output, and Word-to-PDF layout improvements.
+
 ## What works
 
 ### Bugs fixed from the old HANDOFF
@@ -87,7 +93,7 @@ Use the sample files from SPEC §1 (`photo.png`, `intro.mp4`, `resume.pdf`, `not
 - **HEIC hidden.** The bundled LGPL FFmpeg has no HEIF muxer, so image More shows 17 actions, not 18. The other way to get it is the Windows HEIF extension (WIC); that needs an owner decision.
 - **Phase 6b** (Remove background, Text OCR, Searchable PDF) is not built and stays hidden.
 - PDF More has no fit-under sizes, because there is no reliable size target (SPEC allows omitting them).
-- More/Ask requests queue behind a running job, because there is one worker.
+- More/Ask opening was queued behind a running job on `fix-and-phase-5-6`; this is fixed in progress on `finish-phases-7-8`, but still needs a real Windows interaction check.
 - The card window height for More is an estimate, and long search results scroll.
 - Word→PDF is a simple HTML layout, not Word-exact (SPEC §9.5 option 2).
 - The Phase 2 screenshot test rewrites `screenshots/phase-2-wheel.png`. The verify script restores it.

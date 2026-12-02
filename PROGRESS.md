@@ -5,6 +5,7 @@ Times are IST (UTC+5:30). Newest at the bottom.
 ## 2 Dec 2026 — `finish-phases-7-8`
 
 - **19:12** Windows Phase 0–6 checklist skipped at the owner's request. `npm install` passed; `npm run tauri dev` compiled and launched the app. No real-desktop checklist item was verified. Baseline checks passed: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, 111 `cargo test` tests, `npm run build`, and 6 `npm test` tests. Proceeding with implementation under that limitation.
+- **19:32** Root Phase 2 batch: separated More/question card handling from the serial conversion queue; centralized the mockup's SVG grain; replaced remaining Tauri-branded Windows package icons with the Slate mark. Checks passed: fmt, clippy, 111 Rust tests, frontend build, and 6 frontend tests. Real UI behavior remains unverified.
 
 ## 2 Dec 2026
 

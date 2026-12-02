@@ -124,6 +124,23 @@ def main() -> None:
         render(size).save(OUT / name)
         print("wrote", name)
 
+    # Windows package tiles are part of the same application icon set. Keep
+    # them in Slate too so AppX/MSIX builds do not fall back to Tauri's logo.
+    for size, name in [
+        (30, "Square30x30Logo.png"),
+        (44, "Square44x44Logo.png"),
+        (71, "Square71x71Logo.png"),
+        (89, "Square89x89Logo.png"),
+        (107, "Square107x107Logo.png"),
+        (142, "Square142x142Logo.png"),
+        (150, "Square150x150Logo.png"),
+        (284, "Square284x284Logo.png"),
+        (310, "Square310x310Logo.png"),
+        (50, "StoreLogo.png"),
+    ]:
+        render(size).save(OUT / name)
+        print("wrote", name)
+
     save_ico(OUT / "icon.ico", [(s, render(s)) for s in (16, 32, 48, 256)])
     print("wrote icon.ico (16, 32, 48, 256)")
 
