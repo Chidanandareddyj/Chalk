@@ -13,6 +13,8 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
+#[cfg(windows)]
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageOutputFormat {
@@ -23,6 +25,224 @@ pub enum ImageOutputFormat {
     Gif,
     Bmp,
     Ico,
+}
+
+/// Whether this PC can actually encode a HEIC image through its installed
+/// WIC HEIF and HEVC codecs. The probe writes only a small file under TEMP.
+pub fn heic_encoder_available() -> bool {
+    #[cfg(windows)]
+    {
+        static AVAILABLE: OnceLock<bool> = OnceLock::new();
+        *AVAILABLE.get_or_init(probe_heic_encoder)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[cfg(windows)]
+fn probe_heic_encoder() -> bool {
+    let dir = std::env::temp_dir().join("Chalk");
+    if fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let path = dir.join(format!("heic-probe-{}-{stamp}.heic", std::process::id()));
+    let sample = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        32,
+        32,
+        image::Rgba([120, 160, 200, 255]),
+    ));
+    let available = encode_heic_to_path(&sample, &path).is_ok()
+        && fs::metadata(&path)
+            .map(|metadata| metadata.len() > 0)
+            .unwrap_or(false);
+    let _ = fs::remove_file(path);
+    available
+}
+
+#[cfg(windows)]
+fn encode_heic_to_path(img: &DynamicImage, path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows::Win32::Foundation::GENERIC_WRITE;
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_ContainerFormatHeif, GUID_WICPixelFormat32bppRGBA,
+        IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapEncoderNoCache,
+        WICBitmapPaletteTypeCustom,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize,
+    };
+    use windows::core::PCWSTR;
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    let _com = ComGuard(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
+    let factory: IWICImagingFactory =
+        unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|error| error.to_string())?;
+
+    let rgba = img.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    let stride = width
+        .checked_mul(4)
+        .ok_or_else(|| "Image is too wide to encode as HEIC.".to_string())?;
+    let source = unsafe {
+        factory.CreateBitmapFromMemory(
+            width,
+            height,
+            &GUID_WICPixelFormat32bppRGBA,
+            stride,
+            rgba.as_raw(),
+        )
+    }
+    .map_err(|error| error.to_string())?;
+
+    let stream = unsafe { factory.CreateStream() }.map_err(|error| error.to_string())?;
+    let path_wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe { stream.InitializeFromFilename(PCWSTR(path_wide.as_ptr()), GENERIC_WRITE.0) }
+        .map_err(|error| error.to_string())?;
+
+    let encoder = unsafe { factory.CreateEncoder(&GUID_ContainerFormatHeif, std::ptr::null()) }
+        .map_err(|error| error.to_string())?;
+    unsafe { encoder.Initialize(&stream, WICBitmapEncoderNoCache) }
+        .map_err(|error| error.to_string())?;
+
+    let mut frame = None;
+    let mut options = None;
+    unsafe { encoder.CreateNewFrame(&mut frame, &mut options) }
+        .map_err(|error| error.to_string())?;
+    let frame =
+        frame.ok_or_else(|| "The HEIF encoder did not create an image frame.".to_string())?;
+    unsafe { frame.Initialize(options.as_ref()) }.map_err(|error| error.to_string())?;
+    unsafe { frame.SetSize(width, height) }.map_err(|error| error.to_string())?;
+
+    let mut pixel_format = GUID_WICPixelFormat32bppRGBA;
+    unsafe { frame.SetPixelFormat(&mut pixel_format) }.map_err(|error| error.to_string())?;
+    let converter =
+        unsafe { factory.CreateFormatConverter() }.map_err(|error| error.to_string())?;
+    unsafe {
+        converter.Initialize(
+            &source,
+            &pixel_format,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )
+    }
+    .map_err(|error| error.to_string())?;
+    unsafe { frame.WriteSource(&converter, std::ptr::null()) }
+        .map_err(|error| error.to_string())?;
+    unsafe { frame.Commit() }.map_err(|error| error.to_string())?;
+    unsafe { encoder.Commit() }.map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn encode_heic_to_path(_img: &DynamicImage, _path: &Path) -> Result<(), String> {
+    Err("HEIC encoding is only available on Windows.".to_string())
+}
+
+fn to_heic(src: &Path, out_path: &Path, cancel: &JobCancellation) -> Result<u64, EngineError> {
+    check_cancel(src, cancel)?;
+    let img = decode(src)?;
+    check_cancel(src, cancel)?;
+
+    let part = fresh_part_path(out_path);
+    if let Some(parent) = part.parent() {
+        fs::create_dir_all(parent).map_err(|error| {
+            EngineError::new(
+                format!("Couldn't write {}", display_name(out_path)),
+                "Something went wrong while saving the new file. Nothing was made.",
+                error.to_string(),
+            )
+        })?;
+    }
+    if let Err(error) = encode_heic_to_path(&img, &part) {
+        cleanup_part(&part);
+        log_technical_error("image::heic", &error);
+        return Err(EngineError::new(
+            format!("Couldn't make a HEIC from {}", display_name(src)),
+            "The HEIF and HEVC image codecs aren't ready on this PC. Nothing was made.",
+            error,
+        ));
+    }
+    if let Err(error) = check_cancel(src, cancel) {
+        cleanup_part(&part);
+        return Err(error);
+    }
+
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(&part)
+        .map_err(|error| {
+            cleanup_part(&part);
+            EngineError::new(
+                format!("Couldn't write {}", display_name(out_path)),
+                "Something went wrong while saving the new file. Nothing was made.",
+                error.to_string(),
+            )
+        })?;
+    let size = match file.metadata() {
+        Ok(metadata) => metadata.len(),
+        Err(error) => {
+            drop(file);
+            cleanup_part(&part);
+            return Err(EngineError::new(
+                format!("Couldn't write {}", display_name(out_path)),
+                "Something went wrong while saving the new file. Nothing was made.",
+                error.to_string(),
+            ));
+        }
+    };
+    if let Err(error) = file.sync_all() {
+        drop(file);
+        cleanup_part(&part);
+        return Err(EngineError::new(
+            format!("Couldn't write {}", display_name(out_path)),
+            "Something went wrong while saving the new file. Nothing was made.",
+            error.to_string(),
+        ));
+    }
+    drop(file);
+    if size == 0 {
+        cleanup_part(&part);
+        return Err(EngineError::new(
+            format!("Couldn't write {}", display_name(out_path)),
+            "Something went wrong while saving the new file. Nothing was made.",
+            "WIC produced an empty HEIC file",
+        ));
+    }
+    cancel.commit_part_file(&part, out_path).map_err(|error| {
+        cleanup_part(&part);
+        if cancel.is_cancelled() {
+            return cancelled_error(src);
+        }
+        EngineError::new(
+            format!("Couldn't write {}", display_name(out_path)),
+            "Something went wrong while saving the new file. Nothing was made.",
+            error,
+        )
+    })?;
+    Ok(size)
 }
 
 /// Decode an image file. Truncated / corrupt inputs become plain-English errors.
@@ -466,6 +686,10 @@ where
             on_progress(None);
             to_avif(src, dst, cancel)
         }
+        ActionId::ImageHeic => {
+            on_progress(None);
+            to_heic(src, dst, cancel)
+        }
         ActionId::ImageTiff | ActionId::ImageGif | ActionId::ImageBmp | ActionId::ImageIco => {
             on_progress(Some(5));
             let format = match action {
@@ -883,6 +1107,40 @@ mod tests {
         assert!(!part_path_for(&dst).exists());
         assert_eq!(fs::read(&src).unwrap(), before);
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn heic_uses_the_installed_wic_encoder_without_touching_the_source() {
+        let dir = temp_dir("heic");
+        let src = dir.join("photo.png");
+        write_noisy_png(&src, 32, 32);
+        let before = fs::read(&src).unwrap();
+        let available = heic_encoder_available();
+        println!("WIC HEIF/HEVC encoder available: {available}");
+
+        if available {
+            let dst = dir.join("photo.heic");
+            let size = run_image_action(
+                ActionId::ImageHeic,
+                &src,
+                &dst,
+                &JobCancellation::new(),
+                |_| {},
+            )
+            .unwrap();
+            let bytes = fs::read(&dst).unwrap();
+            assert!(size > 0);
+            assert!(bytes.len() > 12);
+            assert_eq!(&bytes[4..8], b"ftyp", "HEIC uses the ISO media container");
+            assert!(!part_path_for(&dst).exists(), "HEIC .part must be gone");
+        }
+
+        assert_eq!(
+            fs::read(&src).unwrap(),
+            before,
+            "original must be unchanged"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

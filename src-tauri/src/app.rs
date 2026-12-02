@@ -12,9 +12,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 use windows::core::w;
 
-use crate::geometry::Corner;
 use crate::job::manager::JobManager;
 use crate::overlay::window::Overlay;
+use crate::settings::Settings;
 use crate::tray;
 
 const MUTEX_NAME: windows::core::PCWSTR = w!("Local\\ChalkSingleInstance");
@@ -39,8 +39,9 @@ impl Drop for SingleInstanceGuard {
 
 pub struct AppState {
     _single_instance: SingleInstanceGuard,
-    overlay: Mutex<Option<Overlay>>,
+    pub(crate) overlay: Mutex<Option<Overlay>>,
     pub jobs: JobManager,
+    pub settings: Mutex<Settings>,
 }
 
 pub fn run() {
@@ -52,6 +53,11 @@ pub fn run() {
     let Some(guard) = ensure_single_instance() else {
         std::process::exit(0);
     };
+
+    let settings = crate::settings::load();
+    if let Err(err) = crate::settings::apply_autostart(settings.start_with_windows) {
+        eprintln!("chalk: {err}");
+    }
 
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -66,14 +72,17 @@ pub fn run() {
             crate::ipc::search_more,
             crate::ipc::run_more_action,
             crate::ipc::submit_question,
+            crate::ipc::get_settings,
+            crate::ipc::pick_corner,
+            crate::ipc::set_settings,
         ])
         .setup(move |app| {
             tray::create(app.handle())?;
 
-            let jobs = JobManager::new(app.handle().clone(), Corner::BottomRight);
+            let jobs = JobManager::new(app.handle().clone(), settings.corner);
             let jobs_for_drop = jobs.clone();
             let overlay = Overlay::create_with_handler(
-                Corner::BottomRight,
+                settings.corner,
                 Some(Arc::new(move |outcome| {
                     jobs_for_drop.enqueue_drop(outcome);
                 })),
@@ -87,6 +96,7 @@ pub fn run() {
                 _single_instance: guard,
                 overlay: Mutex::new(Some(overlay)),
                 jobs,
+                settings: Mutex::new(settings),
             });
             Ok(())
         })

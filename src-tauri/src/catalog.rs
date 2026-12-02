@@ -36,6 +36,9 @@ pub enum ActionId {
     ImageFit2Mb,
     ImageFitCustom,
     ImageResize,
+    ImageHeic,
+    ImageOcr,
+    ImageSearchablePdf,
     // Video wheel
     VideoMp4,
     VideoGif,
@@ -257,6 +260,9 @@ fn plan_for(action: ActionId, source: &Path) -> Option<(Option<&'static str>, St
         ImageGif => (None, "gif".to_string()),
         ImageBmp => (None, "bmp".to_string()),
         ImageIco => (None, "ico".to_string()),
+        ImageHeic => (None, "heic".to_string()),
+        ImageOcr => (None, "txt".to_string()),
+        ImageSearchablePdf => (Some("-searchable"), "pdf".to_string()),
         ImageFit200Kb => (Some("-200kb"), "jpg".to_string()),
         ImageFit500Kb => (Some("-500kb"), "jpg".to_string()),
         ImageFit2Mb => (Some("-2mb"), "jpg".to_string()),
@@ -503,77 +509,106 @@ fn group(title: &'static str, rows: Vec<MoreRow>) -> MoreGroup {
     MoreGroup { title, rows }
 }
 
-/// The More list for `kind`. Only actions that can run are listed: HEIC
-/// (no HEIF writer in the bundled FFmpeg) and the phase 6b actions (Remove
-/// background, Text OCR, Searchable PDF) stay hidden until they work.
+/// The More list for `kind`. HEIC is listed only when the installed WIC HEIF
+/// encoder can complete a real HEVC encode. OCR actions use Windows.Media.Ocr
+/// (with a plain-English error when no language is installed); background
+/// removal stays hidden until its bundled model and runtime are available.
 pub fn more(kind: FileKind, paths: &[PathBuf]) -> MoreCatalog {
     use ActionId::*;
     let many = paths.len() >= 2;
     let groups = match kind {
-        FileKind::Image => vec![
-            group(
-                "Convert to",
-                vec![
-                    row(ImageJpg, "JPG", "jpeg convert", "Convert to JPG"),
-                    row(
-                        ImagePdf,
-                        "PDF",
-                        "convert",
-                        "One page, the photo at full size",
-                    ),
-                    row(ImageWebp, "WebP", "convert", "Smaller file, same look"),
-                    row(ImageAvif, "AVIF", "convert", "Very small, newer format"),
-                    row(ImageTiff, "TIFF", "tif convert", "Lossless, for print"),
-                    row(ImageGif, "GIF", "convert", "Simple picture, 256 colours"),
-                    row(
-                        ImageBmp,
-                        "BMP",
-                        "bitmap convert",
-                        "Plain bitmap, no compression",
-                    ),
-                    row(
-                        ImageIco,
-                        "ICO",
-                        "icon convert",
-                        "Windows icon, up to 256 px",
-                    ),
-                ],
-            ),
-            group(
-                "Fit under a size",
-                vec![
-                    size_row(ImageFit50Kb, "50 KB", "Fit under 50 KB as JPG"),
-                    size_row(ImageFit100Kb, "100 KB", "Fit under 100 KB as JPG"),
-                    size_row(ImageFit200Kb, "200 KB", "Fit under 200 KB as JPG"),
-                    size_row(ImageFit500Kb, "500 KB", "Fit under 500 KB as JPG"),
-                    size_row(ImageFit1Mb, "1 MB", "Fit under 1 MB as JPG"),
-                    size_row(ImageFit2Mb, "2 MB", "Fit under 2 MB as JPG"),
-                    ask_row(
-                        ImageFitCustom,
-                        "Custom size…",
-                        "kb mb fit under size",
-                        "Fit under a size you type",
-                    ),
-                ],
-            ),
-            group(
-                "Edit",
-                vec![
-                    row(
-                        ImageCompress,
-                        "Compress",
-                        "smaller shrink",
-                        "Smaller, same format",
-                    ),
-                    ask_row(
-                        ImageResize,
-                        "Resize to exact size…",
-                        "dimensions pixels px width height",
-                        "Width × height you type",
-                    ),
-                ],
-            ),
-        ],
+        FileKind::Image => {
+            let mut convert = vec![
+                row(ImageJpg, "JPG", "jpeg convert", "Convert to JPG"),
+                row(
+                    ImagePdf,
+                    "PDF",
+                    "convert",
+                    "One page, the photo at full size",
+                ),
+                row(ImageWebp, "WebP", "convert", "Smaller file, same look"),
+                row(ImageAvif, "AVIF", "convert", "Very small, newer format"),
+                row(ImageTiff, "TIFF", "tif convert", "Lossless, for print"),
+                row(ImageGif, "GIF", "convert", "Simple picture, 256 colours"),
+                row(
+                    ImageBmp,
+                    "BMP",
+                    "bitmap convert",
+                    "Plain bitmap, no compression",
+                ),
+                row(
+                    ImageIco,
+                    "ICO",
+                    "icon convert",
+                    "Windows icon, up to 256 px",
+                ),
+            ];
+            if crate::engine::image::heic_encoder_available() {
+                convert.push(row(
+                    ImageHeic,
+                    "HEIC",
+                    "heif hevc convert",
+                    "HEIF image using HEVC",
+                ));
+            }
+            vec![
+                group("Convert to", convert),
+                group(
+                    "Fit under a size",
+                    vec![
+                        size_row(ImageFit50Kb, "50 KB", "Fit under 50 KB as JPG"),
+                        size_row(ImageFit100Kb, "100 KB", "Fit under 100 KB as JPG"),
+                        size_row(ImageFit200Kb, "200 KB", "Fit under 200 KB as JPG"),
+                        size_row(ImageFit500Kb, "500 KB", "Fit under 500 KB as JPG"),
+                        size_row(ImageFit1Mb, "1 MB", "Fit under 1 MB as JPG"),
+                        size_row(ImageFit2Mb, "2 MB", "Fit under 2 MB as JPG"),
+                        ask_row(
+                            ImageFitCustom,
+                            "Custom size…",
+                            "kb mb fit under size",
+                            "Fit under a size you type",
+                        ),
+                    ],
+                ),
+                group(
+                    "Edit",
+                    vec![
+                        row(
+                            ImageCompress,
+                            "Compress",
+                            "smaller shrink",
+                            "Smaller, same format",
+                        ),
+                        ask_row(
+                            ImageResize,
+                            "Resize to exact size…",
+                            "dimensions pixels px width height",
+                            "Width × height you type",
+                        ),
+                    ],
+                ),
+                group(
+                    "Read the text",
+                    vec![
+                        MoreRow {
+                            id: ImageOcr,
+                            label: "Text",
+                            tag: "OCR",
+                            mono: false,
+                            asks: false,
+                            keywords: "read recognize extract words",
+                            what: "The words, as plain text",
+                        },
+                        row(
+                            ImageSearchablePdf,
+                            "Searchable PDF",
+                            "ocr text recognize",
+                            "Photo with searchable text",
+                        ),
+                    ],
+                ),
+            ]
+        }
         FileKind::Video => vec![
             group(
                 "Convert to",
@@ -752,7 +787,7 @@ pub fn more_description(r: &MoreRow, sources: &[PathBuf]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ActionId, FileKind, Tile, caption, kind_of, wheel, wheel_start_deg};
+    use super::{ActionId, FileKind, Tile, caption, kind_of, output_plan, wheel, wheel_start_deg};
     use super::{more, more_description, search_more};
     use std::fs;
     use std::path::PathBuf;
@@ -857,6 +892,18 @@ mod tests {
     }
 
     #[test]
+    fn heic_output_uses_a_new_heic_path_even_for_a_heic_source() {
+        let png_output = output_plan(ActionId::ImageHeic, &[p("photo.png")]).unwrap();
+        assert_eq!(png_output[0].file_name().unwrap(), "photo.heic");
+
+        let heic_source = p("photo.heic");
+        let heic_output =
+            output_plan(ActionId::ImageHeic, std::slice::from_ref(&heic_source)).unwrap();
+        assert_ne!(heic_output[0], heic_source);
+        assert_eq!(heic_output[0].file_name().unwrap(), "photo-heic.heic");
+    }
+
+    #[test]
     fn caption_counts_multiple_outputs() {
         let sources = [p("a.png"), p("b.png")];
         assert_eq!(
@@ -868,26 +915,42 @@ mod tests {
     #[test]
     fn image_more_lists_only_runnable_actions_and_counts_them() {
         let cat = more(FileKind::Image, &[p("photo.png")]);
+        let heic_available = crate::engine::image::heic_encoder_available();
         let labels: Vec<&str> = cat
             .groups
             .iter()
             .flat_map(|g| g.rows.iter().map(|r| r.label))
             .collect();
         assert_eq!(cat.total(), labels.len());
-        assert_eq!(cat.total(), 17, "18 in SPEC minus HEIC (no HEIF writer)");
-        for hidden in ["HEIC", "Remove background", "Searchable PDF"] {
-            assert!(!labels.contains(&hidden), "{hidden} must stay hidden");
-        }
+        assert_eq!(cat.total(), 19 + usize::from(heic_available));
+        assert_eq!(labels.contains(&"HEIC"), heic_available);
+        assert!(labels.contains(&"Text"));
+        assert!(labels.contains(&"Searchable PDF"));
+        assert!(!cat.groups[3].rows[0].tag.is_empty());
+        assert_eq!(cat.groups[3].rows[0].tag, "OCR");
+        assert!(
+            !labels.contains(&"Remove background"),
+            "background removal must stay hidden until its bundled engine is available"
+        );
         assert_eq!(cat.groups[0].title, "Convert to");
         assert_eq!(cat.groups[1].title, "Fit under a size");
         assert_eq!(cat.groups[2].title, "Edit");
+        assert_eq!(cat.groups[3].title, "Read the text");
+    }
+
+    #[test]
+    fn image_ocr_actions_plan_the_specified_output_names() {
+        let text = output_plan(ActionId::ImageOcr, &[p("photo.png")]).unwrap();
+        assert_eq!(text[0].file_name().unwrap(), "photo.txt");
+        let searchable = output_plan(ActionId::ImageSearchablePdf, &[p("photo.png")]).unwrap();
+        assert_eq!(searchable[0].file_name().unwrap(), "photo-searchable.pdf");
     }
 
     #[test]
     fn more_search_matches_label_tag_and_keywords() {
         let cat = more(FileKind::Image, &[p("photo.png")]);
         let pdf: Vec<_> = search_more(&cat, "PDF").iter().map(|r| r.label).collect();
-        assert_eq!(pdf, ["PDF"]);
+        assert_eq!(pdf, ["PDF", "Searchable PDF"]);
         let kb: Vec<_> = search_more(&cat, "kb").iter().map(|r| r.label).collect();
         assert_eq!(kb, ["50 KB", "100 KB", "200 KB", "500 KB", "Custom size…"]);
         assert_eq!(search_more(&cat, "").len(), cat.total());

@@ -16,6 +16,7 @@ import { DoneCard } from "./cards/DoneCard";
 import { ErrorCard } from "./cards/ErrorCard";
 import { MorePanel } from "./cards/MorePanel";
 import { AskCard } from "./cards/AskCard";
+import { SettingsPanel } from "./cards/SettingsPanel";
 import { dismiss } from "./lib/ipc";
 
 type CardState = {
@@ -259,6 +260,7 @@ export default function App() {
           ask={card.payload as AskPayload}
         />
       )}
+      {card?.surface === "settings" && <SettingsPanel />}
     </div>
   );
 }

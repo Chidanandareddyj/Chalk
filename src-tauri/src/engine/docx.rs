@@ -172,7 +172,15 @@ enum Inline {
 struct Para {
     style: Option<String>,
     list: bool,
+    list_num_id: Option<String>,
+    list_level: u8,
     inlines: Vec<Inline>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListKind {
+    Ordered,
+    Unordered,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -244,6 +252,18 @@ fn parse_document(xml: &str) -> Vec<Block> {
                     p.list = true;
                 }
             }
+            Tok::Start("w:numId", attrs) | Tok::Empty("w:numId", attrs) => {
+                if let Some(p) = para.as_mut() {
+                    p.list_num_id = attr(&attrs, "w:val").map(str::to_string);
+                }
+            }
+            Tok::Start("w:ilvl", attrs) | Tok::Empty("w:ilvl", attrs) => {
+                if let Some(p) = para.as_mut() {
+                    p.list_level = attr(&attrs, "w:val")
+                        .and_then(|level| level.parse().ok())
+                        .unwrap_or_default();
+                }
+            }
             Tok::Start("w:r", _) => run = RunProps::default(),
             Tok::Start("w:rPr", _) => in_rpr = true,
             Tok::End("w:rPr") => in_rpr = false,
@@ -299,6 +319,74 @@ struct Package {
     blocks: Vec<Block>,
     /// Relationship id → (file name, bytes) for images in word/media.
     images: HashMap<String, (String, Vec<u8>)>,
+    numbering: HashMap<String, HashMap<u8, ListKind>>,
+}
+
+fn read_numbering(zip: &mut zip::ZipArchive<File>) -> HashMap<String, HashMap<u8, ListKind>> {
+    let mut xml = String::new();
+    let Ok(mut file) = zip.by_name("word/numbering.xml") else {
+        return HashMap::new();
+    };
+    if file.read_to_string(&mut xml).is_err() {
+        return HashMap::new();
+    }
+
+    let mut abstract_id: Option<String> = None;
+    let mut level = 0u8;
+    let mut num_id: Option<String> = None;
+    let mut abstract_for_num = HashMap::new();
+    let mut formats = HashMap::new();
+
+    for tok in tokenize(&xml) {
+        match tok {
+            Tok::Start("w:abstractNum", attrs) => {
+                abstract_id = attr(&attrs, "w:abstractNumId").map(str::to_string);
+            }
+            Tok::End("w:abstractNum") => abstract_id = None,
+            Tok::Start("w:lvl", attrs) => {
+                level = attr(&attrs, "w:ilvl")
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or_default();
+            }
+            Tok::End("w:lvl") => level = 0,
+            Tok::Empty("w:numFmt", attrs) | Tok::Start("w:numFmt", attrs) => {
+                if let (Some(abstract_id), Some(value)) =
+                    (abstract_id.as_ref(), attr(&attrs, "w:val"))
+                {
+                    let kind = if value == "bullet" {
+                        ListKind::Unordered
+                    } else {
+                        ListKind::Ordered
+                    };
+                    formats.insert((abstract_id.clone(), level), kind);
+                }
+            }
+            Tok::Start("w:num", attrs) => {
+                num_id = attr(&attrs, "w:numId").map(str::to_string);
+            }
+            Tok::End("w:num") => num_id = None,
+            Tok::Empty("w:abstractNumId", attrs) | Tok::Start("w:abstractNumId", attrs) => {
+                if let (Some(num_id), Some(abstract_id)) = (num_id.as_ref(), attr(&attrs, "w:val"))
+                {
+                    abstract_for_num.insert(num_id.clone(), abstract_id.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut numbering: HashMap<String, HashMap<u8, ListKind>> = HashMap::new();
+    for (num_id, abstract_id) in abstract_for_num {
+        for ((format_abstract_id, level), kind) in &formats {
+            if format_abstract_id == &abstract_id {
+                numbering
+                    .entry(num_id.clone())
+                    .or_default()
+                    .insert(*level, *kind);
+            }
+        }
+    }
+    numbering
 }
 
 fn read_package(src: &Path, with_images: bool) -> Result<Package, EngineError> {
@@ -342,7 +430,12 @@ fn read_package(src: &Path, with_images: bool) -> Result<Package, EngineError> {
             }
         }
     }
-    Ok(Package { blocks, images })
+    let numbering = read_numbering(&mut zip);
+    Ok(Package {
+        blocks,
+        images,
+        numbering,
+    })
 }
 
 // --- text ---------------------------------------------------------------------
@@ -460,6 +553,15 @@ fn heading_level(style: Option<&str>) -> Option<u8> {
     (1..=6).contains(&n).then_some(n)
 }
 
+fn list_kind(p: &Para, pkg: &Package) -> ListKind {
+    p.list_num_id
+        .as_ref()
+        .and_then(|num_id| pkg.numbering.get(num_id))
+        .and_then(|levels| levels.get(&p.list_level).or_else(|| levels.get(&0)))
+        .copied()
+        .unwrap_or(ListKind::Unordered)
+}
+
 fn para_html(p: &Para, pkg: &Package) -> String {
     let mut s = String::new();
     for inline in &p.inlines {
@@ -500,18 +602,30 @@ fn para_html(p: &Para, pkg: &Package) -> String {
 }
 
 fn blocks_html(blocks: &[Block], pkg: &Package, out: &mut String) {
-    let mut in_list = false;
+    let mut in_list: Option<ListKind> = None;
     for block in blocks {
-        let is_list = matches!(block, Block::Para(p) if p.list);
-        if in_list && !is_list {
-            out.push_str("</ul>\n");
-            in_list = false;
+        let next_list = match block {
+            Block::Para(p) if p.list => Some(list_kind(p, pkg)),
+            _ => None,
+        };
+        if in_list != next_list {
+            if let Some(kind) = in_list {
+                out.push_str(match kind {
+                    ListKind::Ordered => "</ol>\n",
+                    ListKind::Unordered => "</ul>\n",
+                });
+            }
+            in_list = None;
         }
         match block {
             Block::Para(p) if p.list => {
-                if !in_list {
-                    out.push_str("<ul>\n");
-                    in_list = true;
+                let kind = list_kind(p, pkg);
+                if in_list.is_none() {
+                    out.push_str(match kind {
+                        ListKind::Ordered => "<ol>\n",
+                        ListKind::Unordered => "<ul>\n",
+                    });
+                    in_list = Some(kind);
                 }
                 out.push_str(&format!("<li>{}</li>\n", para_html(p, pkg)));
             }
@@ -538,8 +652,11 @@ fn blocks_html(blocks: &[Block], pkg: &Package, out: &mut String) {
             }
         }
     }
-    if in_list {
-        out.push_str("</ul>\n");
+    if let Some(kind) = in_list {
+        out.push_str(match kind {
+            ListKind::Ordered => "</ol>\n",
+            ListKind::Unordered => "</ul>\n",
+        });
     }
 }
 
@@ -554,12 +671,17 @@ pub fn docx_html(src: &Path) -> Result<String, EngineError> {
     blocks_html(&pkg.blocks, &pkg, &mut body);
     Ok(format!(
         "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{}</title>\n<style>\n\
-         body {{ max-width: 800px; margin: 2em auto; padding: 0 1em; font-family: system-ui, \"Segoe UI\", sans-serif; line-height: 1.5; color: #111; }}\n\
-         table {{ border-collapse: collapse; margin: 1em 0; }}\n\
-         td {{ border: 1px solid #999; padding: 4px 8px; vertical-align: top; }}\n\
-         td p {{ margin: 0; }}\n\
-         img {{ max-width: 100%; height: auto; }}\n\
-         @page {{ margin: 2cm; }}\n\
+         @media print {{ body {{ margin: 0; max-width: none; }} }}\n\
+         body {{ box-sizing: border-box; max-width: 800px; margin: 2em auto; padding: 0 1em; font-family: Aptos, Calibri, Arial, sans-serif; font-size: 11pt; line-height: 1.35; color: #202124; overflow-wrap: anywhere; }}\n\
+         h1, h2, h3, h4, h5, h6 {{ font-family: Aptos Display, Calibri, Arial, sans-serif; line-height: 1.2; break-after: avoid-page; }}\n\
+         h1 {{ font-size: 2em; margin: 0.75em 0 0.4em; }} h2 {{ font-size: 1.5em; margin: 1em 0 0.4em; }} h3 {{ font-size: 1.2em; margin: 1em 0 0.35em; }}\n\
+         p {{ margin: 0 0 0.65em; orphans: 2; widows: 2; }}\n\
+         ul, ol {{ margin: 0.35em 0 0.8em; padding-left: 2.2em; }} li {{ padding-left: 0.15em; margin: 0.12em 0; }}\n\
+         table {{ width: 100%; border-collapse: collapse; margin: 1em 0; break-inside: avoid; }}\n\
+         tr {{ break-inside: avoid; }} td {{ border: 1px solid #9aa0a6; padding: 5px 8px; vertical-align: top; }}\n\
+         td p {{ margin: 0 0 0.35em; }}\n\
+         img {{ max-width: 100%; max-height: 9in; height: auto; object-fit: contain; }}\n\
+         @page {{ margin: 0.75in; }}\n\
          </style>\n</head>\n<body>\n{}</body>\n</html>\n",
         esc(&title),
         body

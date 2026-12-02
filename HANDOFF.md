@@ -1,94 +1,66 @@
 # Handoff
 
-Branch `fix-and-phase-5-6`. The HANDOFF bugs are fixed and Phases 5 and 6 are implemented. Everything that can run on Linux was verified there (Windows-target clippy, plus the unit tests running under Wine). Nothing has been run on a real Windows desktop yet; that is the checklist below.
+## Current status
 
-## What works
+The final source branch is finish-phases-7-8. The app and NSIS package are installed per user at %LOCALAPPDATA%\Chalk. The FFmpeg DLL placement fix is installed, and the installed ffprobe now launches successfully. PR #2 remains open into main and must not be merged by this task: https://github.com/Chidanandareddyj/Chalk/pull/2.
 
-### Bugs fixed from the old HANDOFF
-| Old issue | Fix |
+The Windows Computer Use helper failed with: Computer Use native pipe is unavailable: failed to connect native pipe: The system cannot find the file specified. (os error 2). It failed again after retry and after resetting/reinitializing the helper. No GUI actions were performed afterward. Real Explorer interaction, card visibility, desktop screenshots, and Task Manager inspection remain unverified.
+
+## Implemented
+
+- Native Win32 puck and wheels, async thumbnail decode, and display/DPI reflow while the wheel is open.
+- Image, video, audio, PDF, and Word actions; More search; question cards; queued single-worker jobs; cancellation, collision-safe outputs, and Undo logic.
+- Word PDF/PNG uses hidden WebView2 printing of simplified HTML. Common headings, lists, tables, fonts, spacing, and bounded images are improved; exact Word pagination, floating images, headers/footers, columns, and text boxes are not supported.
+- Windows.Media.Ocr writes {stem}.txt; Searchable PDF writes {stem}-searchable.pdf. Remove background is hidden because a bundled local ONNX runtime/model is not available.
+- HEIC is offered only after a WIC HEIF/HEVC encode probe. The probe reports unavailable on this PC, so HEIC is hidden. Image More currently offers 19 actions here, including OCR and Searchable PDF.
+- Settings persist the corner and Start with Windows choice. Start with Windows uses the per-user HKCU Run key. The two locked rows are plain muted text and the privacy footer is present.
+- FFmpeg and ffprobe are external sidecars. Shared DLLs are now installed beside them; the LGPL notice is included under licenses.
+
+## Windows verification
+
+All commands ran on the final branch unless noted.
+
+- cargo fmt --check — PASS.
+- cargo clippy --all-targets -- -D warnings — PASS.
+- cargo test — PASS, 121 passed, 0 failed.
+- npm test — PASS, 6 passed, 0 failed.
+- npm run build — PASS.
+- npm run tauri build — PASS.
+- MSI: src-tauri/target/release/bundle/msi/Chalk_0.1.0_x64_en-US.msi (75,862,016 bytes / 72.35 MiB).
+- NSIS: src-tauri/target/release/bundle/nsis/Chalk_0.1.0_x64-setup.exe (56,010,658 bytes / 53.42 MiB). NSIS is currentUser and is the no-admin installer tested here; the generated MSI WiX package is perMachine.
+- The NSIS package was installed over the existing per-user install as a standard user. The app process remained alive for 30 seconds when launched. Required sidecars, DLLs, fonts, and licenses/FFMPEG-LICENSE.txt were present at the installed paths.
+- From the installed directory, ffprobe -version passed. A generated JPEG converted to AVIF and probed as AV1 with an avif brand. A generated h264_mf MP4 encoded and probed as H.264. These fixtures and outputs were in a temp folder.
+- With an isolated APPDATA profile, app startup wrote the installed executable path to HKCU Run when enabled and removed the value when disabled. The original HKCU Run state was restored afterward.
+- A 30-second process CPU-time sample of the installed app reported 0.00%. Task Manager was not available, so this is not the requested Task Manager measurement.
+- The existing %APPDATA%\Chalk\settings.json SHA-256 was unchanged. No conversion test read or changed a real user file.
+
+## Desktop checks still unverified
+
+| Check | Result |
 |---|---|
-| FFmpeg deleted the destination before running | Never deletes it. Output goes to a fresh `.part`, then a no-replace `MoveFileW` serialized with Cancel (`engine/ffmpeg.rs`, `engine/commit.rs`). |
-| Cancel cleanup tracked paths, not files | Each commit records its volume + file index. Cancel deletes through a handle only if the file is still ours (`commit.rs`). |
-| Cleanup failure only logged while Cancel hid the card | The error card says "You cancelled, but X was already saved and couldn't be removed." |
-| Non-Windows hard-link fallback could leave a destination | Rolled back if unlinking `.part` fails. |
-| Non-image wheels showed "This image action is not available." | Every wheel and More action runs through `engine::run::run_job`. |
-| Progress/error screenshots clipped on the right | Cause: cards used content-box sizing and were 36–38 px wider than the 330/386/350 mockups and the card window. Fixed with global border-box. Recaptured headless. |
-| Undo test failed under Wine | Wine has no `IFileOperation`. Skipped when `CHALK_UNDER_WINE=1`. Still needs the manual Recycle Bin check. |
-| (found) `size_label(1 MB)` said "1024 KB" | Fixed and tested. |
-| (found) Merge/Join with one file looked enabled | Text is faded, and hovering shows "needs more than one PDF / audio file". |
-| (found) Product name in three error messages | Removed. |
+| Word to PDF and PNG through hidden WebView2 print | NOT VERIFIED; requires an in-app drop. |
+| PDF page images through Windows.Data.Pdf | NOT VERIFIED on the installed app. |
+| h264_mf video action | Installed sidecar encode PASS; wheel/drop action NOT VERIFIED. |
+| Real Explorer drag onto puck | NOT VERIFIED. |
+| More search box focus immediately after drop | NOT VERIFIED. |
+| Undo output to Recycle Bin and restore | Rust undo tests passed; real Recycle Bin restore NOT VERIFIED. |
+| Cancel long in-app encode and confirm no .part file | Cancellation/cleanup tests passed; live UI action NOT VERIFIED. |
+| Puck position at 100% and 150% DPI; Show desktop strip | NOT VERIFIED. |
+| Settings corner movement and persistence after UI change/restart | Serialization and Run-key tests passed; real panel/restart behavior NOT VERIFIED. |
+| Tray and puck visible after installed app launch | Process survived 30 seconds; visibility NOT VERIFIED. |
+| Idle CPU in Task Manager after 30 seconds | NOT VERIFIED in Task Manager; process sample was 0.00%. |
+| Phase 8 real-desktop screenshots | NOT COMPLETE; no screenshots/phase-8-*.png files exist. |
 
-### Phase 5: other wheels and engines
-- **Video** (`engine/media.rs`): MP4, MOV, MKV, WebM, GIF; MP3/M4A/WAV audio only; fit under 10/20/25 MB and custom (bitrate math, up to 3 retries, size checked before commit); Compress (must end up smaller); Trim (stream copy, re-encode fallback). H.264 is `h264_mf` with a `libopenh264` fallback picked by probe. Never libx264 (tested).
-- **Audio**: M4A, MP3, WAV, FLAC, Trim, Even out (loudnorm), Join (concat, needs ≥2).
-- **PDF** (`engine/pdf.rs`, lopdf): Text, Merge (keeps page order), Split (`{stem}-page-N.pdf`), Compress (must be smaller), Password (AES-128; the password is never logged or stored; `Debug` hides it), JPG/PNG of each page through Windows.Data.Pdf at 150 dpi.
-- **Word** (`engine/docx.rs`): Text, HTML (headings, bold/italic/underline, lists, tables, embedded images), ZIP. PDF and PNG print that HTML with a hidden WebView2 `PrintToPdf` (`src/webprint.rs`), using temp files in `%TEMP%\Chalk`.
-- **Image extras**: AVIF (libaom still), TIFF, GIF, BMP, ICO (≤256 px), fit 200 KB/500 KB/2 MB/custom, exact resize (lanczos).
-- **Question card** (`src/cards/AskCard.tsx`): password, trim start/end (`m:ss`), custom size (KB/MB), W×H. Rust checks every answer (`validate_answer`) and errors show under the field. Try again asks again, so the password is never kept.
-- The Done card shows the real outputs: `N pages` for page outputs from one file, `N files` otherwise.
+## Visual audit
 
-### Phase 6: More
-- `catalog::more` / `search_more` / `more_description`, with IPC `search_more`, `run_more_action`, `submit_question`.
-- `src/cards/MorePanel.tsx` matches `more.png` / `more-search.png`: groups with counts, `Search N actions`, `N of M`, yellow underline on the match, arrow keys / Enter / Esc, hint line. Custom size and Resize open their question inside the same panel.
-- Lists: Image 17, Video 14, PDF 7 (Merge only with ≥2), Word 5, Audio 6 (Join only with ≥2).
+Stored screenshots are earlier headless or Wine captures, not real-desktop QA. The More and More-search screenshots show 17 actions and are stale: this PC currently offers 19, including OCR and Searchable PDF. There is no Settings screenshot. The Wine wheel collage has straight-edged arcs and cannot establish how the native Windows wheel looks.
 
-## Verified on Linux (results)
-- `scripts/verify-linux.sh`:
-  - npm build and `npm test` (6 pass).
-  - `cargo fmt --check` and `cargo clippy --target x86_64-pc-windows-msvc --all-targets -D warnings` are clean.
-  - **111 Rust tests pass under Wine.**
-  - Covered end to end: audio and video recipes through the real FFmpeg sidecar, the PDF engine, the Word engine, all new image formats, More/search/question logic, commit/cancel identity, and rendering every wheel from the painted frame.
-- Headless Chrome screenshots (`?demo=`) of every React surface:
-  - `screenshots/phase-3-*.png` and `phase-4-error.png` (recaptured).
-  - `phase-5-questions.png`, `phase-6-more*.png`.
-  - `phase-5-wheels-wine.png`. Wine's Direct2D draws arcs as straight edges; the labels, order, captions and muting are correct.
+Two mockup differences follow the written rules: the Settings mockup shows muted switches for locked rows, while SPEC requires text; the mockup uses an italic serif Settings title, while AGENT.md restricts Fraunces italic to the makes caption and Done. The image wheel mockup says ALL 61, while AGENT.md/SPEC require All actions.
 
-## Needs Windows (not verifiable here)
-WebView2 PrintToPdf (Word→PDF/PNG), Windows.Data.Pdf page images, `h264_mf`, real Explorer drag/drop, card focus after a drop, Recycle Bin Undo, Job Object kill on a real long encode, and DPI/multi-monitor placement.
+## Known limits and remaining work
 
-## Manual Windows test checklist
-Use the sample files from SPEC §1 (`photo.png`, `intro.mp4`, `resume.pdf`, `notes.docx`, `talk.m4a`).
-
-**Phase 0–1**
-- [ ] The app starts as a tray icon with the working name only in the tooltip.
-- [ ] Running as admin shows the warning box and exits.
-- [ ] A second launch does not start a second puck.
-- [ ] The puck sits 24/16 px from the bottom-right corner. Idle CPU is about 0% for 30 s.
-
-**Phase 2**
-- [ ] Dragging `photo.png` from Explorer opens the wheel. Hover lifts a tile yellow and the caption says `makes photo-100kb.jpg`.
-- [ ] Dragging away hides it. No lag during the drag.
-
-**Phase 3**
-- [ ] Drop on 100 KB → progress card → Done shows real sizes. The output is ≤100 KB next to the original, and the original is byte-identical.
-- [ ] Open, Show in Explorer, Copy and Undo all work. After Undo, the file is **in the Recycle Bin and restorable**.
-
-**Phase 4**
-- [ ] Cancel during a long video fit leaves no output and no `.part`.
-- [ ] An existing `photo-100kb.jpg` is kept and the new file becomes `-2`.
-- [ ] A truncated mp4 shows the error card. Try again works.
-
-**Phase 5, one action per wheel (compare each wheel to its `mockups/*-wheel.png`)**
-- [ ] Video: 10 MB → `intro-10mb.mp4` ≤10 MB and plays. MP3 plays.
-- [ ] PDF: JPG → `resume.jpg` (or `-page-N.jpg`, Done says `N pages`). Password asks, and the output asks for that password in Edge. Merge is faded for one file and works with two.
-- [ ] Word: PDF → `notes.pdf` opens and looks like the document. PNG gives page images.
-- [ ] Audio: Trim asks for start/end and the output length matches. Join is faded for one file and gives `-joined.m4a` with two.
-
-**Phase 6**
-- [ ] Drop on More shows the panel. The search box has focus without a click.
-- [ ] Typing `pdf` shows `1 of 17`. Arrow keys, Enter and Esc work.
-- [ ] Custom size… asks inside the panel. `300 KB` gives `photo-300kb.jpg` ≤300 KB.
-- [ ] Resize to exact size… 800×600 gives `photo-800x600.png`.
-- [ ] Video More → MOV and WebM play. PDF/Word/Audio More each run one action.
-
-## Known issues / spec questions
-- **HEIC hidden.** The bundled LGPL FFmpeg has no HEIF muxer, so image More shows 17 actions, not 18. The other way to get it is the Windows HEIF extension (WIC); that needs an owner decision.
-- **Phase 6b** (Remove background, Text OCR, Searchable PDF) is not built and stays hidden.
-- PDF More has no fit-under sizes, because there is no reliable size target (SPEC allows omitting them).
-- More/Ask requests queue behind a running job, because there is one worker.
-- The card window height for More is an estimate, and long search results scroll.
-- Word→PDF is a simple HTML layout, not Word-exact (SPEC §9.5 option 2).
-- The Phase 2 screenshot test rewrites `screenshots/phase-2-wheel.png`. The verify script restores it.
-
-## Next step
-Run the Windows checklist above, then Phase 7 (Settings).
+- HEIC remains hidden because this PC lacks a usable WIC HEIF/HEVC encoder.
+- Remove background remains hidden because no redistributable local ONNX runtime/model is bundled.
+- Word to PDF/PNG is simplified HTML printing, not full Word layout.
+- The existing Rust test writes screenshots/phase-2-wheel.png; restore that generated artifact after running the test suite.
+- Restore the Windows Computer Use native pipe, then finish the desktop checklist, capture the Phase 8 screenshots, inspect Settings/corner behavior, and run one installed photo, video, PDF, and Word action. Do not mark visual QA complete until these pass.

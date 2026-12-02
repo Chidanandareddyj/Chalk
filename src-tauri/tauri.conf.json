@@ -25,10 +25,11 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": [
-      "assets/fonts/*",
-      "binaries/*.dll"
-    ],
+    "resources": {
+      "assets/fonts/*": "assets/fonts/",
+      "binaries/*.dll": "",
+      "binaries/FFMPEG-LICENSE.txt": "licenses/FFMPEG-LICENSE.txt"
+    },
     "externalBin": [
       "binaries/ffmpeg",
       "binaries/ffprobe"

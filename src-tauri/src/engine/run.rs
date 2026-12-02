@@ -138,12 +138,21 @@ pub fn run_job(
 
         let made: Vec<(PathBuf, u64)> = match action {
             ImageJpg | ImagePdf | ImageWebp | ImageCompress | ImageFit1Mb | ImageFit100Kb
-            | ImageFit50Kb | ImageAvif | ImageTiff | ImageGif | ImageBmp | ImageIco
+            | ImageFit50Kb | ImageAvif | ImageHeic | ImageTiff | ImageGif | ImageBmp | ImageIco
             | ImageFit200Kb | ImageFit500Kb | ImageFit2Mb | ImageFitCustom | ImageResize => {
                 let dst = need_dst()?;
                 let size =
                     image::run_image_action_with(action, src, &dst, params, ctl, &mut progress)?;
                 vec![(dst, size)]
+            }
+
+            ImageOcr => {
+                let dst = need_dst()?;
+                vec![(dst.clone(), super::ocr::write_text(src, &dst, ctl)?)]
+            }
+            ImageSearchablePdf => {
+                let dst = need_dst()?;
+                vec![(dst.clone(), pdf::write_searchable(src, &dst, ctl)?)]
             }
 
             VideoMp4 | VideoGif | VideoMp3 | VideoCompress | VideoFit25Mb | VideoFit10Mb

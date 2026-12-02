@@ -7,6 +7,7 @@ mod geometry;
 mod ipc;
 mod job;
 mod overlay;
+mod settings;
 mod tray;
 mod webprint;
 
