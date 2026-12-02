@@ -64,11 +64,14 @@ Based on branch `fix-and-phase-5-6`. The HANDOFF bugs are fixed and Phases 5 and
 - Before Phase 6b integration, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (**115 passed**), `npm run build`, and `npm test` (**6 passed**) passed on the Phase 2 tree.
 - Phase 6b integration: `cargo check`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `npm run build`, and `npm test` (**6 passed**) completed. The Rust test suite was interrupted at the owner's request and has no result for this revision. The engine contributor separately reported passing OCR and searchable-PDF tests, including recognized generated text and `pdftotext` extraction.
 - Phase 7 additions: `cargo check`, `cargo clippy --all-targets -- -D warnings`, and `npm run build` completed. Tests were deferred at the owner's request.
-- After the parallel implementation audits: `cargo fmt -- --check`, `cargo check`, `cargo clippy --all-targets -- -D warnings`, and `npm run build` completed. No tests were run at the owner's instruction. A fresh `npm run tauri build` is in progress for the final merged tree; install/run is deferred.
+- After the parallel implementation audits: `cargo fmt -- --check`, `cargo check`, `cargo clippy --all-targets -- -D warnings`, and `npm run build` completed. No tests were run at the owner's instruction. The final `npm run tauri build` also completed; install/run is deferred.
+- Final `npm run tauri build` completed. It produced `src-tauri/target/release/bundle/msi/Chalk_0.1.0_x64_en-US.msi` (72.35 MiB) and `src-tauri/target/release/bundle/nsis/Chalk_0.1.0_x64-setup.exe` (53.42 MiB). Neither installer has been installed or launched. The final branch's Rust tests have no result; one attempted invocation was stopped at the owner's request. No final-branch npm tests were run after the owner asked to skip tests.
 - The HEIF/HEVC probe ran on this PC and returned unavailable. The More catalog omits HEIC. No Explorer drag, live display change, DPI switch, or screenshot was manually exercised.
 
 ## Needs Windows (not verifiable here)
 WebView2 PrintToPdf (Word→PDF/PNG), Windows.Data.Pdf page images, `h264_mf`, real Explorer drag/drop, card focus after a drop, Recycle Bin Undo, Job Object kill on a real long encode, and DPI/multi-monitor placement.
+
+The owner asked to skip testing for now. Therefore each Step 1 desktop item is **SKIPPED / not verified**: Word→PDF/PNG through WebView2 print; PDF page images through Windows.Data.Pdf; h264_mf encode; Explorer drag onto the puck; automatic More search focus; Undo to and restore from the Recycle Bin; Cancel during a long encode and no `.part`; placement at 100% and 150% DPI; and Show desktop behavior. The release installers are built but not installed or exercised. No phase-8 desktop screenshots were captured, and idle CPU was not measured.
 
 ## Manual Windows test checklist
 Use the sample files from SPEC §1 (`photo.png`, `intro.mp4`, `resume.pdf`, `notes.docx`, `talk.m4a`).
@@ -111,6 +114,11 @@ Use the sample files from SPEC §1 (`photo.png`, `intro.mp4`, `resume.pdf`, `not
 - [ ] Turn Start with Windows off/on and confirm the HKCU Run value is removed/written; restart and confirm both settings persist.
 - [ ] Compare Settings to `mockups/settings.png`; the two always-on rows are text, not toggles, and the privacy footer is present.
 
+**Phase 8 / release test pass (deferred)**
+- [ ] Capture real-desktop screenshots for idle, every wheel, progress, done, error, More, More search, question card, and Settings as `screenshots/phase-8-*.png`.
+- [ ] Compare to the mockups and correct any visual differences; measure idle CPU in Task Manager after 30 seconds.
+- [ ] Install the MSI or EXE as a normal user, launch once, and verify one photo, video, PDF, and Word action.
+
 ## Known issues / spec questions
 - **HEIC hidden on this PC.** The WIC HEIF encoder plus an actual temporary HEVC encode is probed once per run. This PC's probe failed, so image More shows 19 actions with OCR and Searchable PDF; a successful codec probe adds one.
 - **Remove background hidden.** No redistributable offline ONNX Runtime and u2net-class model are bundled, so its action is not offered.
@@ -121,4 +129,4 @@ Use the sample files from SPEC §1 (`photo.png`, `intro.mp4`, `resume.pdf`, `not
 - The Phase 2 screenshot test rewrites `screenshots/phase-2-wheel.png`. The verify script restores it.
 
 ## Next step
-Phase 6b OCR/Searchable PDF and Phase 7 Settings are implemented; Remove background remains hidden. Rebuild/package the release artifact, open the PR to `main`, and do not merge it. Phase 8 real-desktop screenshots, idle CPU, installer run and sample conversions are deferred at the owner's request. Do not claim these as verified; capture screenshots and complete the Windows checklist in a later test pass.
+Phase 6b OCR/Searchable PDF and Phase 7 Settings are implemented; Remove background remains hidden. The release MSI and EXE are built. Open the PR to `main` and do not merge it. Phase 8 real-desktop screenshots, idle CPU, installer run and sample conversions are deferred at the owner's request. Do not claim these as verified; capture screenshots and complete the Windows checklist in a later test pass.
