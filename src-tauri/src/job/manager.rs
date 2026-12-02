@@ -1298,6 +1298,7 @@ fn target_word(action: ActionId) -> &'static str {
         ImagePdf | DocxPdf => "PDF",
         ImageWebp => "WebP",
         ImageAvif => "AVIF",
+        ImageHeic => "HEIC",
         ImageTiff => "TIFF",
         ImageGif | VideoGif => "GIF",
         ImageBmp => "BMP",

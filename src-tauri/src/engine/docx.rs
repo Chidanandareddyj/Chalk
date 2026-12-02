@@ -554,12 +554,17 @@ pub fn docx_html(src: &Path) -> Result<String, EngineError> {
     blocks_html(&pkg.blocks, &pkg, &mut body);
     Ok(format!(
         "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{}</title>\n<style>\n\
-         body {{ max-width: 800px; margin: 2em auto; padding: 0 1em; font-family: system-ui, \"Segoe UI\", sans-serif; line-height: 1.5; color: #111; }}\n\
-         table {{ border-collapse: collapse; margin: 1em 0; }}\n\
-         td {{ border: 1px solid #999; padding: 4px 8px; vertical-align: top; }}\n\
-         td p {{ margin: 0; }}\n\
-         img {{ max-width: 100%; height: auto; }}\n\
-         @page {{ margin: 2cm; }}\n\
+         @media print {{ body {{ margin: 0; max-width: none; }} }}\n\
+         body {{ box-sizing: border-box; max-width: 800px; margin: 2em auto; padding: 0 1em; font-family: Aptos, Calibri, Arial, sans-serif; font-size: 11pt; line-height: 1.35; color: #202124; overflow-wrap: anywhere; }}\n\
+         h1, h2, h3, h4, h5, h6 {{ font-family: Aptos Display, Calibri, Arial, sans-serif; line-height: 1.2; break-after: avoid-page; }}\n\
+         h1 {{ font-size: 2em; margin: 0.75em 0 0.4em; }} h2 {{ font-size: 1.5em; margin: 1em 0 0.4em; }} h3 {{ font-size: 1.2em; margin: 1em 0 0.35em; }}\n\
+         p {{ margin: 0 0 0.65em; orphans: 2; widows: 2; }}\n\
+         ul, ol {{ margin: 0.35em 0 0.8em; padding-left: 2.2em; }} li {{ padding-left: 0.15em; margin: 0.12em 0; }}\n\
+         table {{ width: 100%; border-collapse: collapse; margin: 1em 0; break-inside: avoid; }}\n\
+         tr {{ break-inside: avoid; }} td {{ border: 1px solid #9aa0a6; padding: 5px 8px; vertical-align: top; }}\n\
+         td p {{ margin: 0 0 0.35em; }}\n\
+         img {{ max-width: 100%; max-height: 9in; height: auto; object-fit: contain; }}\n\
+         @page {{ margin: 0.75in; }}\n\
          </style>\n</head>\n<body>\n{}</body>\n</html>\n",
         esc(&title),
         body

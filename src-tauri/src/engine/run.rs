@@ -138,7 +138,7 @@ pub fn run_job(
 
         let made: Vec<(PathBuf, u64)> = match action {
             ImageJpg | ImagePdf | ImageWebp | ImageCompress | ImageFit1Mb | ImageFit100Kb
-            | ImageFit50Kb | ImageAvif | ImageTiff | ImageGif | ImageBmp | ImageIco
+            | ImageFit50Kb | ImageAvif | ImageHeic | ImageTiff | ImageGif | ImageBmp | ImageIco
             | ImageFit200Kb | ImageFit500Kb | ImageFit2Mb | ImageFitCustom | ImageResize => {
                 let dst = need_dst()?;
                 let size =
