@@ -45,7 +45,11 @@ pub fn recognize(src: &Path, ctl: &JobCancellation) -> Result<OcrDocument, Engin
     if ctl.is_cancelled() {
         return Err(cancelled_error(src));
     }
-    let result = platform::recognize(src).map_err(|error| match error {
+    let recognized = platform::recognize(src);
+    if ctl.is_cancelled() {
+        return Err(cancelled_error(src));
+    }
+    let result = recognized.map_err(|error| match error {
         OcrFailure::NoLanguage(detail) => language_missing(src, detail),
         OcrFailure::Other(detail) => failed(src, detail),
     })?;
