@@ -152,7 +152,7 @@ pub struct JobManager {
     card_tx: mpsc::UnboundedSender<CardRequest>,
     state: Arc<Mutex<ManagerState>>,
     puck: Arc<AtomicIsize>,
-    corner: Corner,
+    corner: Arc<Mutex<Corner>>,
 }
 
 impl JobManager {
@@ -165,7 +165,8 @@ impl JobManager {
         let worker_state = state.clone();
         let worker_app = app.clone();
         let worker_puck = puck.clone();
-        let worker_corner = corner;
+        let shared_corner = Arc::new(Mutex::new(corner));
+        let worker_corner = shared_corner.clone();
 
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -175,6 +176,7 @@ impl JobManager {
         rt.spawn(async move {
             while let Some(req) = rx.recv().await {
                 let puck = worker_puck.load(Ordering::Relaxed);
+                let corner = load_corner(&worker_corner);
                 match req {
                     JobRequest::Run {
                         action,
@@ -196,7 +198,7 @@ impl JobManager {
                         }
                         execute_job(
                             &worker_app,
-                            worker_corner,
+                            corner,
                             puck,
                             Job {
                                 id: id.clone(),
@@ -224,13 +226,13 @@ impl JobManager {
         let card_state = state.clone();
         let card_app = app.clone();
         let card_puck = puck.clone();
-        let card_corner = corner;
+        let card_corner = shared_corner.clone();
         rt.spawn(async move {
             while let Some(req) = card_rx.recv().await {
                 let puck = card_puck.load(Ordering::Relaxed);
                 match req {
                     CardRequest::More { sources } => {
-                        show_more(&card_app, card_corner, &card_state, sources);
+                        show_more(&card_app, load_corner(&card_corner), &card_state, sources);
                     }
                     CardRequest::Ask {
                         action,
@@ -256,7 +258,12 @@ impl JobManager {
                             },
                         );
                         if !in_more {
-                            crate::card_window::show_card(&card_app, card_corner, ASK_W, ASK_H);
+                            crate::card_window::show_card(
+                                &card_app,
+                                load_corner(&card_corner),
+                                ASK_W,
+                                ASK_H,
+                            );
                         }
                         crate::card_window::focus_card(&card_app);
                     }
@@ -273,12 +280,35 @@ impl JobManager {
             card_tx,
             state,
             puck,
-            corner,
+            corner: shared_corner,
         }
     }
 
     pub fn set_puck_hwnd(&self, hwnd: isize) {
         self.puck.store(hwnd, Ordering::Relaxed);
+    }
+
+    pub fn set_corner(&self, corner: Corner) {
+        if let Ok(mut current) = self.corner.lock() {
+            *current = corner;
+        }
+    }
+
+    fn current_corner(&self) -> Corner {
+        load_corner(&self.corner)
+    }
+
+    pub fn open_settings(&self, settings: crate::settings::Settings) {
+        show(
+            &self.app,
+            &self.state,
+            UiShowPayload {
+                surface: Surface::Settings,
+                payload: serde_json::to_value(settings).unwrap_or_default(),
+            },
+        );
+        crate::card_window::show_card(&self.app, self.current_corner(), SETTINGS_W, SETTINGS_H);
+        crate::card_window::focus_card(&self.app);
     }
 
     /// Called from `IDropTarget::Drop`: only queues, never blocks.
@@ -442,7 +472,7 @@ impl JobManager {
                     payload: serde_json::to_value(&payload).unwrap_or_default(),
                 },
             );
-            crate::card_window::show_card(&self.app, self.corner, 350.0, 260.0);
+            crate::card_window::show_card(&self.app, self.current_corner(), 350.0, 260.0);
             return;
         }
 
@@ -582,6 +612,10 @@ fn next_job_id() -> String {
     format!("{nanos}")
 }
 
+fn load_corner(corner: &Arc<Mutex<Corner>>) -> Corner {
+    corner.lock().map(|value| *value).unwrap_or_default()
+}
+
 fn show(app: &AppHandle, state: &Arc<Mutex<ManagerState>>, payload: UiShowPayload) {
     if let Ok(mut s) = state.lock() {
         s.current_card = Some(payload.clone());
@@ -597,6 +631,8 @@ fn emit_progress(app: &AppHandle, payload: &ProgressPayload) {
 const ASK_W: f32 = 340.0;
 const ASK_H: f32 = 250.0;
 const MORE_W: f32 = 440.0;
+const SETTINGS_W: f32 = 560.0;
+const SETTINGS_H: f32 = 480.0;
 
 struct Job {
     id: String,

@@ -655,3 +655,260 @@ button {
 .ask-go:hover {
   color: var(--chalk);
 }
+
+/* Settings (mockups/settings.png; the two always-on rows are muted text). */
+.settings-panel {
+  width: 560px;
+  min-height: 480px;
+  padding: 18px 22px;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.settings-mark {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  fill: none;
+  stroke: var(--chalk);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+}
+
+.settings-mark circle {
+  fill: var(--chalk);
+  stroke: none;
+}
+
+.settings-mark .mark-yellow {
+  stroke: var(--yellow);
+  stroke-width: 3.6;
+}
+
+.settings-header h2 {
+  margin: 0;
+  color: var(--chalk);
+  font-family: var(--font-ui);
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.settings-close {
+  margin-left: auto;
+  padding: 4px 6px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.settings-label {
+  color: var(--muted);
+  font: 700 11px var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.settings-corners {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.corner-option {
+  min-width: 0;
+  padding: 7px 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--chalk);
+  font: 700 13px var(--font-ui);
+  cursor: pointer;
+}
+
+.corner-option.selected {
+  border: 1.5px solid var(--yellow);
+  color: var(--yellow);
+}
+
+.corner-screen {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1.64;
+  margin: 0 auto 7px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--slate);
+}
+
+.corner-taskbar {
+  position: absolute;
+  right: 6px;
+  bottom: 4px;
+  left: 6px;
+  height: 4px;
+  border-radius: 3px;
+  background: var(--line);
+}
+
+.corner-puck {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--chalk);
+}
+
+.corner-option.selected .corner-puck {
+  background: var(--yellow);
+}
+
+.corner-screen.top_left .corner-puck {
+  top: 8px;
+  left: 8px;
+}
+
+.corner-screen.top_right .corner-puck {
+  top: 8px;
+  right: 8px;
+}
+
+.corner-screen.bottom_left .corner-puck {
+  bottom: 15px;
+  left: 8px;
+}
+
+.corner-screen.bottom_right .corner-puck {
+  right: 8px;
+  bottom: 15px;
+}
+
+.corner-gap {
+  position: absolute;
+  bottom: 3px;
+  width: 10px;
+  border-top: 1px dashed var(--yellow);
+}
+
+.corner-screen.bottom_left .corner-gap {
+  left: 8px;
+}
+
+.corner-screen.bottom_right .corner-gap {
+  right: 8px;
+}
+
+.corner-label {
+  display: block;
+  white-space: nowrap;
+}
+
+.settings-note {
+  margin: 10px 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.settings-start {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 11px 0;
+  border-top: 1px dashed var(--line);
+}
+
+.settings-row-title {
+  color: var(--chalk);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.settings-row-note {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.settings-toggle {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 99px;
+  background: var(--line);
+  cursor: pointer;
+}
+
+.settings-toggle span {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--chalk);
+  transition: transform 100ms ease-out;
+}
+
+.settings-toggle.on {
+  background: var(--yellow);
+}
+
+.settings-toggle.on span {
+  background: var(--slate);
+  transform: translateX(20px);
+}
+
+.settings-locked {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.settings-locked p {
+  margin: 0;
+  padding: 9px 0;
+  border-top: 1px dashed var(--line);
+  opacity: 0.72;
+}
+
+.settings-locked-title,
+.settings-locked-note {
+  display: block;
+}
+
+.settings-locked-title {
+  color: var(--chalk);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.settings-locked-note {
+  margin-top: 2px;
+  font-size: 12.5px;
+}
+
+.settings-privacy {
+  margin-top: auto;
+  padding-top: 11px;
+  border-top: 1px dashed var(--line);
+  color: var(--muted);
+  font-size: 12.5px;
+}

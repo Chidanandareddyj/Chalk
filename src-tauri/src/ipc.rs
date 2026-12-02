@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use tauri::{AppHandle, State};
 
 use crate::app::AppState;
+use crate::geometry::Corner;
 use crate::job::manager::UiShowPayload;
+use crate::settings::Settings;
 
 #[tauri::command]
 pub fn cancel_job(id: String, state: State<'_, AppState>) -> Result<(), String> {
@@ -85,4 +87,61 @@ pub fn submit_question(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     state.jobs.submit_question(action, params)
+}
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Result<Settings, String> {
+    state
+        .settings
+        .lock()
+        .map(|settings| *settings)
+        .map_err(|_| "Settings are unavailable.".to_string())
+}
+
+#[tauri::command]
+pub fn set_settings(settings: Settings, state: State<'_, AppState>) -> Result<Settings, String> {
+    apply_settings(&state, settings)
+}
+
+#[tauri::command]
+pub fn pick_corner(corner: Corner, state: State<'_, AppState>) -> Result<Settings, String> {
+    let mut settings = state
+        .settings
+        .lock()
+        .map(|settings| *settings)
+        .map_err(|_| "Settings are unavailable.".to_string())?;
+    settings.corner = corner;
+    apply_settings(&state, settings)
+}
+
+fn apply_settings(state: &AppState, settings: Settings) -> Result<Settings, String> {
+    let previous = state
+        .settings
+        .lock()
+        .map(|current| *current)
+        .map_err(|_| "Settings are unavailable.".to_string())?;
+    let autostart_changed = previous.start_with_windows != settings.start_with_windows;
+    if autostart_changed {
+        crate::settings::apply_autostart(settings.start_with_windows)?;
+    }
+    if let Err(error) = crate::settings::save(&settings) {
+        if autostart_changed {
+            let _ = crate::settings::apply_autostart(previous.start_with_windows);
+        }
+        return Err(error);
+    }
+
+    *state
+        .settings
+        .lock()
+        .map_err(|_| "Settings are unavailable.".to_string())? = settings;
+    state.jobs.set_corner(settings.corner);
+    let overlay = state
+        .overlay
+        .lock()
+        .map_err(|_| "The puck is unavailable.".to_string())?;
+    if let Some(overlay) = overlay.as_ref() {
+        overlay.set_corner(settings.corner);
+    }
+    Ok(settings)
 }

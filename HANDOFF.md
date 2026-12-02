@@ -13,6 +13,7 @@ Based on branch `fix-and-phase-5-6`. The HANDOFF bugs are fixed and Phases 5 and
 - HEIC encoding now uses WIC and is listed only after a complete HEVC encode succeeds on a temporary image. This PC has no usable HEIF/HEVC encoder, so HEIC stays hidden here.
 - Phase 6b OCR uses Windows.Media.Ocr and writes `{stem}.txt`; Searchable PDF writes `{stem}-searchable.pdf` with the image and invisible OCR text. Both are in image More. Remove background stays hidden because no bundled ONNX runtime/model is available.
 - Image More currently offers 19 actions on this PC: 17 existing actions plus Text (OCR) and Searchable PDF. HEIC is hidden because the codec probe failed; Remove background is hidden because its engine/model is unavailable.
+- Phase 7 Settings is implemented: the corner and Start with Windows choice persist in `%APPDATA%\Chalk\settings.json`; changing the corner updates the puck and job-card placement; Start with Windows writes/removes the current user's HKCU Run value. The locked rows are muted text, and the privacy footer matches the mockup copy. Live tray interaction, registry write/removal, and restart persistence have not been manually exercised.
 - Word's HTML print path has clearer font fallbacks, heading/paragraph/list/table spacing, print margins, and bounded images. It remains an approximation: exact pagination, floating images, headers/footers, columns, text boxes, and advanced section layout may differ from Word.
 - All real-desktop checks remain unverified because the owner asked to skip Step 1. Phase 8 screenshots and Task Manager CPU measurement are still pending.
 
@@ -61,6 +62,7 @@ Based on branch `fix-and-phase-5-6`. The HANDOFF bugs are fixed and Phases 5 and
 ## Verified on Windows (automated; not real-desktop QA)
 - Before Phase 6b integration, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (**115 passed**), `npm run build`, and `npm test` (**6 passed**) passed on the Phase 2 tree.
 - Phase 6b integration: `cargo check`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `npm run build`, and `npm test` (**6 passed**) completed. The Rust test suite was interrupted at the owner's request and has no result for this revision. The engine contributor separately reported passing OCR and searchable-PDF tests, including recognized generated text and `pdftotext` extraction.
+- Phase 7 additions: `cargo check`, `cargo clippy --all-targets -- -D warnings`, and `npm run build` completed. Tests were deferred at the owner's request.
 - The HEIF/HEVC probe ran on this PC and returned unavailable. The More catalog omits HEIC. No Explorer drag, live display change, DPI switch, or screenshot was manually exercised.
 
 ## Needs Windows (not verifiable here)
@@ -102,6 +104,11 @@ Use the sample files from SPEC §1 (`photo.png`, `intro.mp4`, `resume.pdf`, `not
 - [ ] Video More → MOV and WebM play. PDF/Word/Audio More each run one action.
 - [ ] Image Text (OCR) writes `{stem}.txt`; without an installed OCR language the card explains the Windows setting to change. Searchable PDF has searchable text.
 
+**Phase 7**
+- [ ] Select each corner and confirm the puck moves above the taskbar and clear of Show desktop.
+- [ ] Turn Start with Windows off/on and confirm the HKCU Run value is removed/written; restart and confirm both settings persist.
+- [ ] Compare Settings to `mockups/settings.png`; the two always-on rows are text, not toggles, and the privacy footer is present.
+
 ## Known issues / spec questions
 - **HEIC hidden on this PC.** The WIC HEIF encoder plus an actual temporary HEVC encode is probed once per run. This PC's probe failed, so image More shows 19 actions with OCR and Searchable PDF; a successful codec probe adds one.
 - **Remove background hidden.** No redistributable offline ONNX Runtime and u2net-class model are bundled, so its action is not offered.
@@ -112,4 +119,4 @@ Use the sample files from SPEC §1 (`photo.png`, `intro.mp4`, `resume.pdf`, `not
 - The Phase 2 screenshot test rewrites `screenshots/phase-2-wheel.png`. The verify script restores it.
 
 ## Next step
-Phase 6b OCR and Searchable PDF are wired and exposed; Remove background remains hidden. Continue with Phase 7 (Settings), then Phase 8 visual QA and release build/install. The owner asked to defer testing, so no real-desktop checks or screenshots should be claimed until performed.
+Phase 6b OCR/Searchable PDF and Phase 7 Settings are implemented; Remove background remains hidden. Continue with the release package build. Phase 8 real-desktop screenshots, idle CPU, installer run and sample conversions are deferred at the owner's request. Do not claim these as verified; capture screenshots and complete the Windows checklist in a later test pass.
