@@ -6,7 +6,9 @@ pub mod docx;
 pub mod ffmpeg;
 pub mod image;
 pub mod media;
+pub mod ocr;
 pub mod pdf;
+pub mod rembg;
 pub mod run;
 
 use std::fs::{self, OpenOptions};
