@@ -84,6 +84,8 @@ struct JobRecord {
 
 struct Active {
     id: String,
+    action: ActionId,
+    sources: Vec<PathBuf>,
     cancel: Arc<crate::engine::image::JobCancellation>,
     /// FFmpeg Job Object handle when a child is running (Phase 4/5).
     handle: Arc<Mutex<Option<JobHandle>>>,
@@ -129,6 +131,7 @@ pub struct JobManager {
     tx: mpsc::UnboundedSender<Request>,
     state: Arc<Mutex<ManagerState>>,
     puck: Arc<AtomicIsize>,
+    corner: Corner,
 }
 
 impl JobManager {
@@ -156,6 +159,8 @@ impl JobManager {
                 if let Ok(mut s) = worker_state.lock() {
                     s.active = Some(Active {
                         id: id.clone(),
+                        action: req.action,
+                        sources: req.sources.clone(),
                         cancel: cancel.clone(),
                         handle: handle.clone(),
                     });
@@ -189,6 +194,7 @@ impl JobManager {
             tx,
             state,
             puck,
+            corner,
         }
     }
 
@@ -221,14 +227,60 @@ impl JobManager {
         // The image engine serializes this request with its final `.part` →
         // output rename. If the job already committed successfully, cancel is
         // no longer accepted and the Done card is allowed to appear.
-        if !cancel.cancel() {
+        let crate::engine::commit::CancelOutcome::Cancelled { leftovers } = cancel.cancel() else {
             return;
-        }
+        };
         if let Ok(h) = handle.lock()
             && let Some(job) = h.as_ref()
         {
             job.terminate();
         }
+
+        if !leftovers.is_empty() {
+            // Cleanup could not remove something this job already saved. Say
+            // so on the error card instead of hiding as if nothing was made.
+            let (sources, action) = self
+                .state
+                .lock()
+                .ok()
+                .and_then(|s| s.active.as_ref().map(|a| (a.sources.clone(), a.action)))
+                .unwrap_or((Vec::new(), ActionId::More));
+            let first_name = sources.first().map(|p| display_name(p)).unwrap_or_default();
+            let left = leftovers
+                .first()
+                .map(|p| display_name(p))
+                .unwrap_or_default();
+            let more = if leftovers.len() > 1 {
+                format!(" and {} more", leftovers.len() - 1)
+            } else {
+                String::new()
+            };
+            let payload = ErrorPayload {
+                job_id: id.to_string(),
+                title: format!("Stopped working on {first_name}."),
+                body: format!(
+                    "You cancelled, but {left}{more} was already saved and couldn't be removed."
+                ),
+                meta: format!("{first_name} is unchanged · {}", short_action(action)),
+                elapsed_ms: 0,
+                original_path: leftovers[0].to_string_lossy().into_owned(),
+            };
+            if let Ok(mut s) = self.state.lock() {
+                s.record_job(id.to_string(), action, sources, leftovers.clone());
+            }
+            post_puck_state(self.puck.load(Ordering::Relaxed), PuckState::Error);
+            show(
+                &self.app,
+                &self.state,
+                UiShowPayload {
+                    surface: Surface::Error,
+                    payload: serde_json::to_value(&payload).unwrap_or_default(),
+                },
+            );
+            crate::card_window::show_card(&self.app, self.corner, 350.0, 260.0);
+            return;
+        }
+
         if let Ok(mut s) = self.state.lock()
             && s.active.as_ref().is_some_and(|a| a.id == id)
         {
@@ -916,7 +968,7 @@ mod tests {
         let before = fs::read(&src).unwrap();
 
         let cancel = crate::engine::image::JobCancellation::new();
-        assert!(cancel.cancel());
+        assert!(cancel.cancel().won());
         let err = run_image_batch_sync(
             ActionId::ImageFit100Kb,
             std::slice::from_ref(&src),
@@ -947,6 +999,10 @@ mod tests {
 
     #[test]
     fn undo_recycles_output_and_keeps_original() {
+        if std::env::var_os("CHALK_UNDER_WINE").is_some() {
+            eprintln!("skip: Wine has no IFileOperation (E_NOTIMPL)");
+            return;
+        }
         let dir = temp_dir("undo");
         let src = dir.join("photo.png");
         write_noisy_png(&src, 64, 48);
