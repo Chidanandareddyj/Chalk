@@ -64,3 +64,27 @@ Two mockup differences follow the written rules: the Settings mockup shows muted
 - Word to PDF/PNG is simplified HTML printing, not full Word layout.
 - The existing Rust test writes screenshots/phase-2-wheel.png; restore that generated artifact after running the test suite.
 - Restore the Windows Computer Use native pipe, then finish the desktop checklist, capture the Phase 8 screenshots, inspect Settings/corner behavior, and run one installed photo, video, PDF, and Word action. Do not mark visual QA complete until these pass.
+
+## Tray hint card (branch `tray-hint-card`, PR into `finish-phases-7-8`)
+
+What changed:
+- **Hint card** (`src/cards/HintCard.tsx`, surface `hint`): "Drop a file on the puck" and a Settings button. Shown by tray left-click, a click on the puck, or a second launch of the app (`app.rs` posts `WM_CHALK_SHOW_HINT` to the running puck window). It never replaces a progress, question, More, done or error card; if Settings is open it only takes focus.
+- **Close rules** (`src/App.tsx`, `src/lib/away.ts`): hint and Settings close on Esc and on click-away (window blur, ignored for the first 600 ms after opening because the tray can take focus back). Hint also closes after 4 s, paused while the mouse is over it.
+- **Pause** (`tray.rs`, `Overlay::set_visible`): tray menu is Settings, Pause, Quit. Pause hides the puck window for this session only (not saved); the item reads Resume. The hint card in the paused state says "The puck is paused" with Resume and Settings.
+- **Puck click** (`overlay/window.rs`): press and release on the puck window, with `SetCapture`, fires one click. A press that ends outside the puck is not a click. The drag-and-drop code is not changed.
+- SPEC §7 said right-click: Settings, Quit. It is now Settings, Pause, Quit by owner request.
+
+Windows test checklist (not run on a real desktop yet):
+- [ ] Left-click the tray icon: hint card appears above the puck, no product name on it. It hides after about 4 s.
+- [ ] Hover the card: it stays. Move away: it hides after about 4 s.
+- [ ] Esc closes the hint card. Clicking the desktop closes it. (If it vanishes at once after a tray click, the 600 ms grace in `away.ts` is too short.)
+- [ ] Click the puck (no drag): same card appears.
+- [ ] Settings button on the card opens Settings. Esc closes Settings; clicking the desktop closes Settings.
+- [ ] Drag a file from Explorer to the puck: wheel still opens, drop still works, no hint card flashes.
+- [ ] While a job runs (progress card up), click the puck and the tray: the progress card stays.
+- [ ] Right-click tray: Settings, Pause, Quit. Pause hides the puck; Explorer can no longer drop on the corner; the item now says Resume.
+- [ ] While paused, left-click tray: card says paused, Resume brings the puck back and the menu item says Pause again.
+- [ ] Start Chalk a second time (double-click the exe or Start menu): the first copy shows the hint card; no second tray icon; no error dialog.
+- [ ] Quit from the tray while paused works. Restart: puck is visible (Pause is not remembered).
+- [ ] Puck click at 150% DPI and in each of the four corners lands on the puck.
+

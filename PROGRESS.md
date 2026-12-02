@@ -38,3 +38,9 @@ Times are IST (UTC+5:30). Newest at the bottom.
 
 - **23:00** Final branch checks passed: cargo fmt --check, cargo clippy --all-targets -- -D warnings, cargo test (121/121), npm test (6/6), npm run build, and npm run tauri build. Updated NSIS current-user install succeeded over the existing Local\Chalk app as a standard user. Installed ffprobe launched; temp JPEG-to-AVIF (AV1) and h264_mf MP4 encode/probe checks passed. Installed app stayed alive for 30 seconds; process CPU-time sample was 0.00%, not a Task Manager reading. Isolated startup tests verified HKCU Run add/remove; original settings hash and Run state were restored. Computer Use native pipe remained unavailable, so desktop interactions were not verified; phase-8 screenshots are absent, and existing More screenshots are stale (17 actions vs current 19).
 - **23:03** Final handoff and PR notes updated with installed-app results, complete automated test outcomes, visual-audit gaps, and the still-unverified real-desktop checklist.
+
+## 2 Dec 2026 - tray hint card (branch tray-hint-card, stacks on PR #2)
+
+- **23:27 IST** Added: a click on the puck or a left-click on the tray icon shows a small Slate hint card ("Drop a file on the puck" + Settings). It hides after about 4 s, on Esc, or on click-away. A second launch shows the same card in the first copy instead of exiting silently. Settings also closes on Esc and click-away. Tray right-click is now Settings, Pause, Quit; Pause hides the puck for the session and the item becomes Resume. While paused the hint card says so and offers Resume.
+- **23:27 IST** The puck click is a plain `WM_LBUTTONDOWN`/`WM_LBUTTONUP` pair on the puck window (with mouse capture). The drag path (`IDropTarget`) is untouched. No JS in the drag path, no `WH_MOUSE_LL`. The hint never replaces a card that belongs to a job.
+
