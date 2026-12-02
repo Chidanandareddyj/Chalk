@@ -57,7 +57,10 @@ fn probe_heic_encoder() -> bool {
         32,
         image::Rgba([120, 160, 200, 255]),
     ));
-    let available = encode_heic_to_path(&sample, &path).is_ok();
+    let available = encode_heic_to_path(&sample, &path).is_ok()
+        && fs::metadata(&path)
+            .map(|metadata| metadata.len() > 0)
+            .unwrap_or(false);
     let _ = fs::remove_file(path);
     available
 }
