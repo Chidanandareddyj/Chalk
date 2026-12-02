@@ -17,14 +17,15 @@ use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_PROPERTIES, ID2D1Bitmap};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IDropTarget, OleInitialize, RegisterDragDrop, RevokeDragDrop};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
     GWLP_USERDATA, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, LoadCursorW, MA_NOACTIVATE,
     PostMessageW, RegisterClassExW, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_MOUSEACTIVATE,
-    WM_NCCREATE, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    ShowWindow, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCCREATE, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -45,6 +46,45 @@ const OVERLAY_CLASS_NAME: PCWSTR = w!("ChalkOverlayWindow");
 const WM_CHALK_SET_PUCK: u32 = WM_APP + 1;
 const WM_CHALK_SET_CORNER: u32 = WM_APP + 2;
 const WM_CHALK_THUMB_READY: u32 = WM_APP + 3;
+const WM_CHALK_SET_VISIBLE: u32 = WM_APP + 4;
+/// Posted by a second Chalk process (or the tray) to ask the running
+/// instance to show its idle hint card.
+const WM_CHALK_SHOW_HINT: u32 = WM_APP + 5;
+
+type PuckClickHandler = Box<dyn Fn() + Send + Sync>;
+
+/// Called on the UI thread when the puck is clicked (press and release on the
+/// puck, no drag). Set once at startup. The drag path never touches this.
+static PUCK_CLICK_HANDLER: OnceLock<PuckClickHandler> = OnceLock::new();
+
+pub fn set_puck_click_handler(handler: impl Fn() + Send + Sync + 'static) {
+    let _ = PUCK_CLICK_HANDLER.set(Box::new(handler));
+}
+
+fn fire_puck_click() {
+    if let Some(handler) = PUCK_CLICK_HANDLER.get() {
+        handler();
+    }
+}
+
+/// True when a click at client point (`x`, `y`) lands inside a `w` by `h` window.
+fn point_in_client(x: i32, y: i32, w: i32, h: i32) -> bool {
+    x >= 0 && y >= 0 && x < w && y < h
+}
+
+/// Second launch: ask the running instance to show its hint card. Returns
+/// true when a running puck window was found.
+pub fn request_hint_from_running_instance() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    unsafe {
+        match FindWindowW(PUCK_CLASS_NAME, None) {
+            Ok(hwnd) if !hwnd.0.is_null() => {
+                PostMessageW(Some(hwnd), WM_CHALK_SHOW_HINT, WPARAM(0), LPARAM(0)).is_ok()
+            }
+            _ => false,
+        }
+    }
+}
 
 static CLASS_REGISTERED: OnceLock<Result<(), windows::core::Error>> = OnceLock::new();
 static OVERLAY_CLASS_REGISTERED: OnceLock<Result<(), windows::core::Error>> = OnceLock::new();
@@ -74,6 +114,8 @@ struct PuckInner {
     dpi: u32,
     win_rect: RECT,
     painter: D2DPainter,
+    /// Left button went down on the puck and has not been released yet.
+    pressed: bool,
 }
 
 impl PuckInner {
@@ -728,6 +770,7 @@ impl Overlay {
             dpi,
             win_rect: win,
             painter,
+            pressed: false,
         });
         let raw_inner = Box::into_raw(inner);
 
@@ -906,6 +949,18 @@ impl Overlay {
                 Some(self.puck_hwnd()),
                 WM_CHALK_SET_CORNER,
                 WPARAM(code),
+                LPARAM(0),
+            );
+        }
+    }
+
+    /// Shows or hides the puck (Pause / Resume). Safe from any thread.
+    pub fn set_visible(&self, visible: bool) {
+        unsafe {
+            let _ = PostMessageW(
+                Some(self.puck_hwnd()),
+                WM_CHALK_SET_VISIBLE,
+                WPARAM(usize::from(visible)),
                 LPARAM(0),
             );
         }
@@ -1142,6 +1197,50 @@ unsafe extern "system" fn puck_wnd_proc(
                 }
                 LRESULT(0)
             }
+            WM_LBUTTONDOWN => {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PuckInner;
+                if let Some(inner) = ptr.as_mut() {
+                    inner.pressed = true;
+                    SetCapture(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PuckInner;
+                if let Some(inner) = ptr.as_mut() {
+                    let was_pressed = std::mem::take(&mut inner.pressed);
+                    let _ = ReleaseCapture();
+                    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                    let w = inner.win_rect.right - inner.win_rect.left;
+                    let h = inner.win_rect.bottom - inner.win_rect.top;
+                    if was_pressed && point_in_client(x, y, w, h) {
+                        fire_puck_click();
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_CHALK_SHOW_HINT => {
+                fire_puck_click();
+                LRESULT(0)
+            }
+            WM_CHALK_SET_VISIBLE => {
+                if wparam.0 != 0 {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        Some(HWND_TOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
+                } else {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+                LRESULT(0)
+            }
             WM_CHALK_SET_CORNER => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PuckInner;
                 if let Some(inner) = ptr.as_mut() {
@@ -1184,7 +1283,57 @@ mod tests {
         CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, ReleaseDC, SRCCOPY,
         SelectObject,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SendMessageW};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible, SendMessageW};
+
+    #[test]
+    fn client_hit_test_is_inclusive_of_origin_exclusive_of_far_edge() {
+        assert!(point_in_client(0, 0, 10, 10));
+        assert!(point_in_client(9, 9, 10, 10));
+        assert!(!point_in_client(10, 5, 10, 10));
+        assert!(!point_in_client(-1, 5, 10, 10));
+    }
+
+    #[test]
+    fn puck_click_fires_once_and_pause_hides_puck() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
+        static CLICKS: AtomicUsize = AtomicUsize::new(0);
+        set_puck_click_handler(|| {
+            CLICKS.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let overlay = Overlay::create(Corner::BottomRight).expect("create overlay");
+        let puck = overlay.puck_hwnd();
+        let centre = LPARAM(20 | (20 << 16));
+        unsafe {
+            // Release without a press on the puck: not a click.
+            SendMessageW(puck, WM_LBUTTONUP, Some(WPARAM(0)), Some(centre));
+            assert_eq!(CLICKS.load(Ordering::SeqCst), 0);
+            // Press and release on the puck: one click.
+            SendMessageW(puck, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(centre));
+            SendMessageW(puck, WM_LBUTTONUP, Some(WPARAM(0)), Some(centre));
+            assert_eq!(CLICKS.load(Ordering::SeqCst), 1);
+            // Press on the puck, release outside it: no click.
+            SendMessageW(puck, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(centre));
+            SendMessageW(
+                puck,
+                WM_LBUTTONUP,
+                Some(WPARAM(0)),
+                Some(LPARAM(-5 & 0xFFFF)),
+            );
+            assert_eq!(CLICKS.load(Ordering::SeqCst), 1);
+            // A second launch asks for the same card.
+            SendMessageW(puck, WM_CHALK_SHOW_HINT, Some(WPARAM(0)), Some(LPARAM(0)));
+            assert_eq!(CLICKS.load(Ordering::SeqCst), 2);
+
+            assert!(IsWindowVisible(puck).as_bool());
+            SendMessageW(puck, WM_CHALK_SET_VISIBLE, Some(WPARAM(0)), Some(LPARAM(0)));
+            assert!(!IsWindowVisible(puck).as_bool());
+            SendMessageW(puck, WM_CHALK_SET_VISIBLE, Some(WPARAM(1)), Some(LPARAM(0)));
+            assert!(IsWindowVisible(puck).as_bool());
+        }
+        overlay.destroy_all();
+    }
 
     unsafe extern "system" fn backdrop_wnd_proc(
         hwnd: HWND,

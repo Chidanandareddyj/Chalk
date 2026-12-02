@@ -145,3 +145,13 @@ fn apply_settings(state: &AppState, settings: Settings) -> Result<Settings, Stri
     }
     Ok(settings)
 }
+
+#[tauri::command]
+pub fn open_settings_card(app: AppHandle) {
+    crate::tray::open_settings(&app);
+}
+
+#[tauri::command]
+pub fn set_paused(paused: bool, app: AppHandle) {
+    crate::tray::set_paused(&app, paused);
+}

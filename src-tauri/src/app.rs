@@ -1,6 +1,7 @@
 //! Setup, single instance, refuse elevated. See SPEC.md §7 and §16.
 
 use std::ffi::c_void;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use tauri::Manager;
@@ -42,6 +43,8 @@ pub struct AppState {
     pub(crate) overlay: Mutex<Option<Overlay>>,
     pub jobs: JobManager,
     pub settings: Mutex<Settings>,
+    /// Session-only Pause: the puck is hidden until Resume.
+    pub paused: AtomicBool,
 }
 
 pub fn run() {
@@ -51,6 +54,8 @@ pub fn run() {
     }
 
     let Some(guard) = ensure_single_instance() else {
+        // Already running: ask that copy to show its hint card, then leave.
+        crate::overlay::window::request_hint_from_running_instance();
         std::process::exit(0);
     };
 
@@ -75,9 +80,13 @@ pub fn run() {
             crate::ipc::get_settings,
             crate::ipc::pick_corner,
             crate::ipc::set_settings,
+            crate::ipc::open_settings_card,
+            crate::ipc::set_paused,
         ])
         .setup(move |app| {
             tray::create(app.handle())?;
+            let hint_app = app.handle().clone();
+            crate::overlay::window::set_puck_click_handler(move || tray::show_hint(&hint_app));
 
             let jobs = JobManager::new(app.handle().clone(), settings.corner);
             let jobs_for_drop = jobs.clone();
@@ -97,6 +106,7 @@ pub fn run() {
                 overlay: Mutex::new(Some(overlay)),
                 jobs,
                 settings: Mutex::new(settings),
+                paused: AtomicBool::new(false),
             });
             Ok(())
         })
