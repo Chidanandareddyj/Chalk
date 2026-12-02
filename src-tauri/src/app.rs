@@ -63,6 +63,9 @@ pub fn run() {
             crate::ipc::dismiss,
             crate::ipc::try_again,
             crate::ipc::get_current_card,
+            crate::ipc::search_more,
+            crate::ipc::run_more_action,
+            crate::ipc::submit_question,
         ])
         .setup(move |app| {
             tray::create(app.handle())?;

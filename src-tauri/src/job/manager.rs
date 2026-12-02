@@ -10,9 +10,10 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
-use crate::catalog::ActionId;
-use crate::engine::EngineError;
+use crate::catalog::{ActionId, FileKind};
+use crate::engine::commit::JobCancellation;
 use crate::engine::ffmpeg::JobHandle;
+use crate::engine::{EngineError, JobParams};
 use crate::geometry::Corner;
 use crate::overlay::paint::PuckState;
 use crate::overlay::window::{DropOutcome, post_puck_state};
@@ -25,8 +26,9 @@ pub enum Surface {
     Done,
     Error,
     /// Phase 6 More panel.
-    #[allow(dead_code)]
     More,
+    /// Small question before a job (password, trim, custom size, resize).
+    Ask,
     /// Settings card (later phase).
     #[allow(dead_code)]
     Settings,
@@ -86,8 +88,8 @@ struct Active {
     id: String,
     action: ActionId,
     sources: Vec<PathBuf>,
-    cancel: Arc<crate::engine::image::JobCancellation>,
-    /// FFmpeg Job Object handle when a child is running (Phase 4/5).
+    cancel: Arc<JobCancellation>,
+    /// FFmpeg Job Object handle while a child is running.
     handle: Arc<Mutex<Option<JobHandle>>>,
 }
 
@@ -97,6 +99,8 @@ struct ManagerState {
     history: HashMap<String, JobRecord>,
     by_primary_output: HashMap<String, Vec<PathBuf>>,
     current_card: Option<UiShowPayload>,
+    /// Files waiting on the More panel or a question card.
+    pending: Option<Vec<PathBuf>>,
 }
 
 impl ManagerState {
@@ -118,9 +122,21 @@ impl ManagerState {
     }
 }
 
-struct Request {
-    action: ActionId,
-    sources: Vec<PathBuf>,
+/// Work for the single worker. More and Ask only show a card; Run is a job.
+enum Request {
+    Run {
+        action: ActionId,
+        sources: Vec<PathBuf>,
+        params: JobParams,
+    },
+    More {
+        sources: Vec<PathBuf>,
+    },
+    Ask {
+        action: ActionId,
+        sources: Vec<PathBuf>,
+        in_more: bool,
+    },
 }
 
 /// Owns the tokio runtime and the job-request channel. `enqueue_drop` is
@@ -152,36 +168,77 @@ impl JobManager {
 
         rt.spawn(async move {
             while let Some(req) = rx.recv().await {
-                let id = next_job_id();
-                let cancel = Arc::new(crate::engine::image::JobCancellation::new());
-                let handle = Arc::new(Mutex::new(None));
-
-                if let Ok(mut s) = worker_state.lock() {
-                    s.active = Some(Active {
-                        id: id.clone(),
-                        action: req.action,
-                        sources: req.sources.clone(),
-                        cancel: cancel.clone(),
-                        handle: handle.clone(),
-                    });
-                }
-
-                execute_image_job(
-                    &worker_app,
-                    worker_corner,
-                    worker_puck.load(Ordering::Relaxed),
-                    req.action,
-                    req.sources,
-                    id.clone(),
-                    cancel,
-                    worker_state.clone(),
-                )
-                .await;
-
-                if let Ok(mut s) = worker_state.lock()
-                    && s.active.as_ref().is_some_and(|a| a.id == id)
-                {
-                    s.active = None;
+                let puck = worker_puck.load(Ordering::Relaxed);
+                match req {
+                    Request::Run {
+                        action,
+                        sources,
+                        params,
+                    } => {
+                        let id = next_job_id();
+                        let cancel = Arc::new(JobCancellation::new());
+                        let handle = Arc::new(Mutex::new(None));
+                        if let Ok(mut s) = worker_state.lock() {
+                            s.pending = None;
+                            s.active = Some(Active {
+                                id: id.clone(),
+                                action,
+                                sources: sources.clone(),
+                                cancel: cancel.clone(),
+                                handle: handle.clone(),
+                            });
+                        }
+                        execute_job(
+                            &worker_app,
+                            worker_corner,
+                            puck,
+                            Job {
+                                id: id.clone(),
+                                action,
+                                sources,
+                                params,
+                                cancel,
+                                handle,
+                            },
+                            worker_state.clone(),
+                        )
+                        .await;
+                        if let Ok(mut s) = worker_state.lock()
+                            && s.active.as_ref().is_some_and(|a| a.id == id)
+                        {
+                            s.active = None;
+                        }
+                    }
+                    Request::More { sources } => {
+                        show_more(&worker_app, worker_corner, &worker_state, sources);
+                    }
+                    Request::Ask {
+                        action,
+                        sources,
+                        in_more,
+                    } => {
+                        let probe_src = sources.clone();
+                        let facts =
+                            tokio::task::spawn_blocking(move || ask_facts(action, &probe_src))
+                                .await
+                                .unwrap_or_default();
+                        let payload = ask_payload(action, &sources, &facts, in_more);
+                        if let Ok(mut s) = worker_state.lock() {
+                            s.pending = Some(sources);
+                        }
+                        post_puck_state(puck, PuckState::Idle);
+                        show(
+                            &worker_app,
+                            &worker_state,
+                            UiShowPayload {
+                                surface: Surface::Ask,
+                                payload: serde_json::to_value(&payload).unwrap_or_default(),
+                            },
+                        );
+                        if !in_more {
+                            crate::card_window::show_card(&worker_app, worker_corner, ASK_W, ASK_H);
+                        }
+                    }
                 }
             }
         });
@@ -202,15 +259,94 @@ impl JobManager {
         self.puck.store(hwnd, Ordering::Relaxed);
     }
 
+    /// Called from `IDropTarget::Drop`: only queues, never blocks.
     pub fn enqueue_drop(&self, outcome: DropOutcome) {
-        let _ = self.tx.send(Request {
-            action: outcome.action,
-            sources: outcome.paths,
-        });
+        let sources = outcome.paths;
+        let req = if outcome.action == ActionId::More {
+            Request::More { sources }
+        } else if crate::catalog::needs_question(outcome.action) {
+            Request::Ask {
+                action: outcome.action,
+                sources,
+                in_more: false,
+            }
+        } else {
+            Request::Run {
+                action: outcome.action,
+                sources,
+                params: JobParams::default(),
+            }
+        };
+        let _ = self.tx.send(req);
     }
 
     pub fn current_card(&self) -> Option<UiShowPayload> {
         self.state.lock().ok()?.current_card.clone()
+    }
+
+    fn pending_sources(&self) -> Result<Vec<PathBuf>, String> {
+        self.state
+            .lock()
+            .map_err(|e| e.to_string())?
+            .pending
+            .clone()
+            .ok_or_else(|| "Drop a file on the puck first.".to_string())
+    }
+
+    /// Search the More list for the files waiting on the panel.
+    pub fn search_more(&self, query: &str) -> Result<Vec<ActionId>, String> {
+        let sources = self.pending_sources()?;
+        let kind = crate::catalog::kind_of(&sources).ok_or("Unknown file type")?;
+        let cat = crate::catalog::more(kind, &sources);
+        Ok(crate::catalog::search_more(&cat, query)
+            .into_iter()
+            .map(|r| r.id)
+            .collect())
+    }
+
+    /// A chip or result row was picked in More.
+    pub fn run_more_action(&self, action: ActionId) -> Result<(), String> {
+        let sources = self.pending_sources()?;
+        let kind = crate::catalog::kind_of(&sources).ok_or("Unknown file type")?;
+        let listed = crate::catalog::more(kind, &sources)
+            .groups
+            .iter()
+            .any(|g| g.rows.iter().any(|r| r.id == action));
+        if !listed {
+            return Err("That action isn't available for these files.".into());
+        }
+        let req = if crate::catalog::needs_question(action) {
+            Request::Ask {
+                action,
+                sources,
+                in_more: true,
+            }
+        } else {
+            Request::Run {
+                action,
+                sources,
+                params: JobParams::default(),
+            }
+        };
+        self.tx.send(req).map_err(|e| e.to_string())
+    }
+
+    /// The question card was answered. Bad answers come back as a short
+    /// message the card shows under the field; nothing is queued.
+    pub fn submit_question(&self, action: ActionId, params: JobParams) -> Result<(), String> {
+        if !crate::catalog::needs_question(action) {
+            return Err("That action doesn't ask anything.".into());
+        }
+        let sources = self.pending_sources()?;
+        let facts = ask_facts(action, &sources);
+        let params = validate_answer(action, &params, &facts)?;
+        self.tx
+            .send(Request::Run {
+                action,
+                sources,
+                params,
+            })
+            .map_err(|e| e.to_string())
     }
 
     pub fn cancel(&self, id: &str) {
@@ -224,9 +360,8 @@ impl JobManager {
             return;
         };
 
-        // The image engine serializes this request with its final `.part` →
-        // output rename. If the job already committed successfully, cancel is
-        // no longer accepted and the Done card is allowed to appear.
+        // Serialized with each `.part` → output commit. If the job already
+        // finished, cancel is no longer accepted and Done is allowed to show.
         let crate::engine::commit::CancelOutcome::Cancelled { leftovers } = cancel.cancel() else {
             return;
         };
@@ -294,6 +429,7 @@ impl JobManager {
     pub fn dismiss(&self, _app: &AppHandle) {
         if let Ok(mut s) = self.state.lock() {
             s.current_card = None;
+            s.pending = None;
         }
         let _ = self.app.emit("ui://hide", ());
         crate::card_window::hide_card(&self.app);
@@ -315,23 +451,36 @@ impl JobManager {
         Ok(())
     }
 
+    /// Re-run a failed job. Actions with a question ask again, so a
+    /// password is never kept after its job.
     pub fn try_again(&self, id: &str) -> Result<(), String> {
         let (action, sources) = {
             let s = self.state.lock().map_err(|e| e.to_string())?;
             let r = s.history.get(id).ok_or_else(|| "Unknown job".to_string())?;
             (r.action, r.sources.clone())
         };
-        self.tx
-            .send(Request { action, sources })
-            .map_err(|e| e.to_string())
+        let req = if crate::catalog::needs_question(action) {
+            Request::Ask {
+                action,
+                sources,
+                in_more: false,
+            }
+        } else {
+            Request::Run {
+                action,
+                sources,
+                params: JobParams::default(),
+            }
+        };
+        self.tx.send(req).map_err(|e| e.to_string())
     }
 
-    pub fn outputs_for(&self, path: &str) -> Vec<PathBuf> {
+    pub fn outputs_for(&self, primary: &str) -> Vec<PathBuf> {
         self.state
             .lock()
             .ok()
-            .and_then(|s| s.by_primary_output.get(path).cloned())
-            .unwrap_or_else(|| vec![PathBuf::from(path)])
+            .and_then(|s| s.by_primary_output.get(primary).cloned())
+            .unwrap_or_else(|| vec![PathBuf::from(primary)])
     }
 }
 
@@ -411,61 +560,109 @@ fn emit_progress(app: &AppHandle, payload: &ProgressPayload) {
     let _ = app.emit("ui://progress", payload);
 }
 
+/// Card sizes in DIP (the window adds its own shadow pad).
+const ASK_W: f32 = 340.0;
+const ASK_H: f32 = 250.0;
+const MORE_W: f32 = 440.0;
+
+struct Job {
+    id: String,
+    action: ActionId,
+    sources: Vec<PathBuf>,
+    params: JobParams,
+    cancel: Arc<JobCancellation>,
+    handle: Arc<Mutex<Option<JobHandle>>>,
+}
+
+fn hide_all(app: &AppHandle, state: &Arc<Mutex<ManagerState>>, puck: isize) {
+    if let Ok(mut s) = state.lock() {
+        s.current_card = None;
+    }
+    let _ = app.emit("ui://hide", ());
+    crate::card_window::hide_card(app);
+    post_puck_state(puck, PuckState::Idle);
+}
+
 #[allow(clippy::too_many_arguments)]
-async fn execute_image_job(
+fn show_error(
     app: &AppHandle,
     corner: Corner,
     puck: isize,
+    state: &Arc<Mutex<ManagerState>>,
+    id: String,
     action: ActionId,
     sources: Vec<PathBuf>,
-    id: String,
-    cancel: Arc<crate::engine::image::JobCancellation>,
+    e: EngineError,
+    elapsed_ms: u64,
+) {
+    if let Ok(mut s) = state.lock() {
+        s.record_job(id.clone(), action, sources.clone(), Vec::new());
+    }
+    post_puck_state(puck, PuckState::Error);
+    let first_name = sources.first().map(|p| display_name(p)).unwrap_or_default();
+    let unchanged = if sources.len() > 1 {
+        format!("{first_name} and the others are unchanged")
+    } else {
+        format!("{first_name} is unchanged")
+    };
+    let payload = ErrorPayload {
+        job_id: id,
+        title: e.title,
+        body: e.body,
+        meta: format!("{unchanged} · {}", short_action(action)),
+        elapsed_ms,
+        original_path: sources
+            .first()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    };
+    show(
+        app,
+        state,
+        UiShowPayload {
+            surface: Surface::Error,
+            payload: serde_json::to_value(&payload).unwrap_or_default(),
+        },
+    );
+    crate::card_window::show_card(app, corner, 350.0, 260.0);
+}
+
+async fn execute_job(
+    app: &AppHandle,
+    corner: Corner,
+    puck: isize,
+    job: Job,
     state: Arc<Mutex<ManagerState>>,
 ) {
-    if matches!(action, ActionId::More) {
-        eprintln!("chalk: More panel is Phase 6 — drop ignored");
+    let Job {
+        id,
+        action,
+        sources,
+        params,
+        cancel,
+        handle,
+    } = job;
+
+    if action == ActionId::More {
         cancel.finish();
+        show_more(app, corner, &state, sources);
         return;
     }
 
-    let outputs = match crate::catalog::output_plan(action, &sources) {
+    let planned = match crate::catalog::output_plan_with(action, &sources, &params) {
         Ok(v) => v,
         Err(e) => {
             if !cancel.finish() {
-                if let Ok(mut s) = state.lock() {
-                    s.current_card = None;
-                }
-                let _ = app.emit("ui://hide", ());
-                crate::card_window::hide_card(app);
-                post_puck_state(puck, PuckState::Idle);
+                hide_all(app, &state, puck);
                 return;
             }
-            eprintln!("chalk: output_plan failed: {e}");
-            let first_name = sources.first().map(|p| display_name(p)).unwrap_or_default();
-            let payload = ErrorPayload {
-                job_id: id.clone(),
-                title: "Couldn't plan where to save.".into(),
-                body: "Something went wrong before work began. Nothing was made.".into(),
-                meta: format!("{} is unchanged · {}", first_name, short_action(action)),
-                elapsed_ms: 0,
-                original_path: sources
-                    .first()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            };
-            if let Ok(mut s) = state.lock() {
-                s.record_job(id, action, sources, Vec::new());
-            }
-            show(
-                app,
-                &state,
-                UiShowPayload {
-                    surface: Surface::Error,
-                    payload: serde_json::to_value(&payload).unwrap_or_default(),
-                },
+            crate::engine::log_technical_error("job::output_plan", &e);
+            let err = EngineError::new(
+                "Couldn't plan where to save.",
+                "Something went wrong before work began. Nothing was made.",
+                e,
             );
-            crate::card_window::show_card(app, corner, 350.0, 260.0);
-            post_puck_state(puck, PuckState::Error);
+            show_error(app, corner, puck, &state, id, action, sources, err, 0);
             return;
         }
     };
@@ -473,13 +670,12 @@ async fn execute_image_job(
     post_puck_state(puck, PuckState::Live);
     let started = Instant::now();
     let n = sources.len();
-    let title = progress_title(action).to_string();
-    let subtitle = subtitle_for(&sources, &outputs, 0);
+    let title = progress_title(action, &params);
 
     let progress = ProgressPayload {
         job_id: id.clone(),
         title: title.clone(),
-        subtitle: subtitle.clone(),
+        subtitle: subtitle_for(&sources, &planned, 0),
         percent: Some(0),
         elapsed_ms: 0,
         n_files: n,
@@ -495,113 +691,72 @@ async fn execute_image_job(
     emit_progress(app, &progress);
     crate::card_window::show_card(app, corner, 330.0, 200.0);
 
-    let act = action;
     let srcs = sources.clone();
-    let dsts = outputs.clone();
+    let plan = planned.clone();
+    // The answer only travels into the engine; history never keeps it.
+    let job_params = params.clone();
     let c = cancel.clone();
     let app_for_cb = app.clone();
     let id_for_cb = id.clone();
-    let title_for_cb = title.clone();
-    let started_for_cb = started;
-    let n_for_cb = n;
 
     let result = tokio::task::spawn_blocking(move || {
-        let mut last_pct: Option<u8> = None;
-        let mut old_total = 0u64;
-        let mut new_total = 0u64;
-
-        for (i, (src, dst)) in srcs.iter().zip(dsts.iter()).enumerate() {
-            if c.is_cancelled() {
-                return Err(crate::engine::cancelled_error(src));
+        let print_app = app_for_cb.clone();
+        let print =
+            move |html: &Path, pdf: &Path| crate::webprint::html_to_pdf(&print_app, html, pdf);
+        let job_ctl = c.clone();
+        let on_handle = move |job: JobHandle| {
+            if job_ctl.is_cancelled() {
+                job.terminate();
             }
-
-            let old = std::fs::metadata(src).map(|m| m.len()).unwrap_or(0);
-            old_total += old;
-
-            let subtitle = format!("{} → {}", display_name(src), display_name(dst));
-            let new_size = crate::engine::image::run_image_action(act, src, dst, &c, |pct| {
-                let Some(p) = pct else {
-                    return;
-                };
-                let overall = scale_percent(i, n_for_cb, p);
-                if last_pct == Some(overall) {
-                    return;
-                }
-                last_pct = Some(overall);
-                let payload = ProgressPayload {
-                    job_id: id_for_cb.clone(),
-                    title: title_for_cb.clone(),
-                    subtitle: subtitle.clone(),
-                    percent: Some(overall),
-                    elapsed_ms: started_for_cb.elapsed().as_millis() as u64,
-                    n_files: n_for_cb,
-                };
-                emit_progress(&app_for_cb, &payload);
-            })?;
-            new_total += new_size;
-        }
-
-        Ok::<_, EngineError>((old_total, new_total))
+            if let Ok(mut h) = handle.lock() {
+                *h = Some(job);
+            }
+        };
+        let mut last: Option<(usize, Option<u8>)> = None;
+        let mut on_progress = |i: usize, pct: Option<u8>| {
+            if last == Some((i, pct)) {
+                return;
+            }
+            last = Some((i, pct));
+            let payload = ProgressPayload {
+                job_id: id_for_cb.clone(),
+                title: title.clone(),
+                subtitle: subtitle_for(&srcs, &plan, i),
+                percent: pct,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                n_files: n,
+            };
+            emit_progress(&app_for_cb, &payload);
+        };
+        crate::engine::run::run_job(
+            action,
+            &srcs,
+            &plan,
+            &job_params,
+            &c,
+            &on_handle,
+            &mut on_progress,
+            &print,
+        )
     })
     .await;
 
     if !cancel.finish() {
-        if let Ok(mut s) = state.lock() {
-            s.current_card = None;
-        }
-        let _ = app.emit("ui://hide", ());
-        crate::card_window::hide_card(app);
-        post_puck_state(puck, PuckState::Idle);
+        hide_all(app, &state, puck);
         return;
     }
 
+    let elapsed_ms = started.elapsed().as_millis() as u64;
     match result {
-        Ok(Ok((old_size, new_size))) => {
-            let output_paths: Vec<String> = outputs
-                .iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect();
-            let output_name = if outputs.len() == 1 {
-                display_name(&outputs[0])
-            } else {
-                format!("{} files", outputs.len())
-            };
-            let source_label = if sources.len() == 1 {
-                format!(
-                    "Saved next to {}. Original unchanged.",
-                    display_name(&sources[0])
-                )
-            } else {
-                format!(
-                    "Saved next to {} (+{} more). Originals unchanged.",
-                    display_name(&sources[0]),
-                    sources.len() - 1
-                )
-            };
-            let primary = outputs
-                .first()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default();
-
-            let payload = DonePayload {
-                job_id: id.clone(),
-                badge: badge(action),
-                output_name,
-                source_label,
-                old_size_bytes: old_size,
-                new_size_bytes: new_size,
-                primary_output_path: primary.clone(),
-                output_paths,
-                n_files: n,
-            };
-
+        Ok(Ok(out)) => {
+            let payload = done_payload(&id, action, &params, &sources, &out);
+            let primary = payload.primary_output_path.clone();
             if let Ok(mut s) = state.lock() {
-                s.record_job(id.clone(), action, sources.clone(), outputs.clone());
+                s.record_job(id.clone(), action, sources.clone(), out.outputs.clone());
                 if !primary.is_empty() {
-                    s.by_primary_output.insert(primary, outputs);
+                    s.by_primary_output.insert(primary, out.outputs.clone());
                 }
             }
-
             post_puck_state(puck, PuckState::Idle);
             show(
                 app,
@@ -614,50 +769,466 @@ async fn execute_image_job(
             crate::card_window::show_card(app, corner, 386.0, 250.0);
         }
         Ok(Err(e)) => {
-            // Cancelled mid-flight surfaces as EngineError from the engine.
-            if cancel.is_cancelled()
-                || e.technical.contains("cancelled")
-                || e.title.contains("Stopped")
-            {
-                if let Ok(mut s) = state.lock() {
-                    s.current_card = None;
-                }
-                let _ = app.emit("ui://hide", ());
-                crate::card_window::hide_card(app);
-                post_puck_state(puck, PuckState::Idle);
+            if cancel.is_cancelled() {
+                hide_all(app, &state, puck);
                 return;
             }
-
-            if let Ok(mut s) = state.lock() {
-                s.record_job(id.clone(), action, sources.clone(), Vec::new());
-            }
-            post_puck_state(puck, PuckState::Error);
-            let first_name = sources.first().map(|p| display_name(p)).unwrap_or_default();
-            let payload = ErrorPayload {
-                job_id: id,
-                title: e.title,
-                body: e.body,
-                meta: format!("{} is unchanged · {}", first_name, short_action(action)),
-                elapsed_ms: started.elapsed().as_millis() as u64,
-                original_path: sources
-                    .first()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            };
-            show(
-                app,
-                &state,
-                UiShowPayload {
-                    surface: Surface::Error,
-                    payload: serde_json::to_value(&payload).unwrap_or_default(),
-                },
+            show_error(
+                app, corner, puck, &state, id, action, sources, e, elapsed_ms,
             );
-            crate::card_window::show_card(app, corner, 350.0, 260.0);
         }
         Err(join_err) => {
-            eprintln!("chalk: job task join error: {join_err}");
-            post_puck_state(puck, PuckState::Idle);
+            crate::engine::log_technical_error("job::join", &join_err.to_string());
+            let err = EngineError::new(
+                "Something went wrong.",
+                "The job stopped unexpectedly. Nothing was changed.",
+                join_err.to_string(),
+            );
+            show_error(
+                app, corner, puck, &state, id, action, sources, err, elapsed_ms,
+            );
         }
+    }
+}
+
+fn is_per_page(action: ActionId) -> bool {
+    matches!(
+        action,
+        ActionId::PdfJpg | ActionId::PdfPng | ActionId::PdfSplit | ActionId::DocxPng
+    )
+}
+
+fn done_payload(
+    id: &str,
+    action: ActionId,
+    params: &JobParams,
+    sources: &[PathBuf],
+    out: &crate::engine::run::JobOutput,
+) -> DonePayload {
+    let outputs = &out.outputs;
+    let output_name = match outputs.len() {
+        1 => display_name(&outputs[0]),
+        k if is_per_page(action) && sources.len() == 1 => format!("{k} pages"),
+        k => format!("{k} files"),
+    };
+    let source_label = if sources.len() == 1 {
+        format!(
+            "Saved next to {}. Original unchanged.",
+            display_name(&sources[0])
+        )
+    } else {
+        format!(
+            "Saved next to {} (+{} more). Originals unchanged.",
+            display_name(&sources[0]),
+            sources.len() - 1
+        )
+    };
+    DonePayload {
+        job_id: id.to_string(),
+        badge: badge(action, params),
+        output_name,
+        source_label,
+        old_size_bytes: out.old_total,
+        new_size_bytes: out.new_total,
+        primary_output_path: outputs
+            .first()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        output_paths: outputs
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+        n_files: outputs.len(),
+    }
+}
+
+// --- More panel -------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoreRowPayload {
+    pub id: ActionId,
+    pub label: String,
+    pub tag: String,
+    pub mono: bool,
+    pub asks: bool,
+    pub desc: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoreGroupPayload {
+    pub title: String,
+    pub rows: Vec<MoreRowPayload>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MorePayload {
+    pub title: String,
+    pub meta: String,
+    pub total: usize,
+    pub hint: String,
+    pub groups: Vec<MoreGroupPayload>,
+}
+
+fn kind_word(kind: FileKind) -> &'static str {
+    match kind {
+        FileKind::Image => "images",
+        FileKind::Video => "videos",
+        FileKind::Pdf => "PDFs",
+        FileKind::Docx => "documents",
+        FileKind::Audio => "audio files",
+    }
+}
+
+fn more_hint(kind: FileKind) -> &'static str {
+    match kind {
+        FileKind::Image => "Not it? Try “ico”, “webp” or “kb”.",
+        FileKind::Video => "Not it? Try “mov”, “mp3” or “mb”.",
+        FileKind::Pdf => "Not it? Try “png”, “split” or “lock”.",
+        FileKind::Docx => "Not it? Try “html”, “png” or “zip”.",
+        FileKind::Audio => "Not it? Try “wav”, “trim” or “volume”.",
+    }
+}
+
+pub fn more_payload(kind: FileKind, sources: &[PathBuf]) -> MorePayload {
+    let cat = crate::catalog::more(kind, sources);
+    let total_bytes: u64 = sources
+        .iter()
+        .map(|s| std::fs::metadata(s).map(|m| m.len()).unwrap_or(0))
+        .sum();
+    let (title, meta) = if sources.len() == 1 {
+        let ext = sources[0]
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_uppercase())
+            .unwrap_or_default();
+        (
+            format!("What should {} become?", display_name(&sources[0])),
+            format!("{ext} · {}", human_size(total_bytes)),
+        )
+    } else {
+        (
+            format!(
+                "What should these {} {} become?",
+                sources.len(),
+                kind_word(kind)
+            ),
+            format!("{} files · {}", sources.len(), human_size(total_bytes)),
+        )
+    };
+    MorePayload {
+        title,
+        meta,
+        total: cat.total(),
+        hint: more_hint(kind).to_string(),
+        groups: cat
+            .groups
+            .iter()
+            .map(|g| MoreGroupPayload {
+                title: g.title.to_string(),
+                rows: g
+                    .rows
+                    .iter()
+                    .map(|r| MoreRowPayload {
+                        id: r.id,
+                        label: r.label.to_string(),
+                        tag: r.tag.to_string(),
+                        mono: r.mono,
+                        asks: r.asks,
+                        desc: crate::catalog::more_description(r, sources),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+/// `2.4 MB` / `186 KB` for the panel header.
+fn human_size(bytes: u64) -> String {
+    const MB: f64 = 1_048_576.0;
+    if bytes as f64 >= MB {
+        format!("{:.1} MB", bytes as f64 / MB)
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
+}
+
+/// Rough panel height so the card window fits the chips (DIP).
+fn more_height(p: &MorePayload) -> f32 {
+    let groups: f32 = p
+        .groups
+        .iter()
+        .map(|g| {
+            let chars: usize = g.rows.iter().map(|r| r.label.len() + 4).sum();
+            let lines = chars.div_ceil(44).max(1);
+            34.0 + 38.0 * lines as f32
+        })
+        .sum();
+    (200.0 + groups).max(360.0)
+}
+
+fn show_more(
+    app: &AppHandle,
+    corner: Corner,
+    state: &Arc<Mutex<ManagerState>>,
+    sources: Vec<PathBuf>,
+) {
+    let Some(kind) = crate::catalog::kind_of(&sources) else {
+        return;
+    };
+    let payload = more_payload(kind, &sources);
+    let height = more_height(&payload);
+    if let Ok(mut s) = state.lock() {
+        s.pending = Some(sources);
+    }
+    show(
+        app,
+        state,
+        UiShowPayload {
+            surface: Surface::More,
+            payload: serde_json::to_value(&payload).unwrap_or_default(),
+        },
+    );
+    crate::card_window::show_card(app, corner, MORE_W, height);
+}
+
+// --- Question card (password, trim, custom size, exact size) ----------------
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AskFacts {
+    pub duration_ms: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+fn ask_facts(action: ActionId, sources: &[PathBuf]) -> AskFacts {
+    let Some(first) = sources.first() else {
+        return AskFacts::default();
+    };
+    match action {
+        ActionId::AudioTrim | ActionId::VideoTrim => AskFacts {
+            duration_ms: crate::engine::ffmpeg::probe(first)
+                .ok()
+                .and_then(|p| p.duration_ms),
+            ..Default::default()
+        },
+        ActionId::ImageResize => {
+            let (width, height) = image::image_dimensions(first)
+                .map(|(w, h)| (Some(w), Some(h)))
+                .unwrap_or((None, None));
+            AskFacts {
+                width,
+                height,
+                ..Default::default()
+            }
+        }
+        _ => AskFacts::default(),
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskPayload {
+    pub action: ActionId,
+    /// `password` | `trim` | `size` | `resize`
+    pub question: &'static str,
+    pub title: String,
+    pub meta: String,
+    /// Output name; `{size}`, `{w}`, `{h}` are filled in by the card.
+    pub makes: String,
+    /// `kb` or `mb` default unit for custom sizes.
+    pub unit: &'static str,
+    pub duration_ms: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub in_more: bool,
+}
+
+fn ask_payload(
+    action: ActionId,
+    sources: &[PathBuf],
+    facts: &AskFacts,
+    in_more: bool,
+) -> AskPayload {
+    use ActionId::*;
+    let name = sources.first().map(|p| display_name(p)).unwrap_or_default();
+    let stem = sources
+        .first()
+        .and_then(|p| p.file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let plain = crate::catalog::output_plan(action, sources)
+        .ok()
+        .and_then(|v| v.first().map(|p| display_name(p)))
+        .unwrap_or_default();
+    let others = if sources.len() > 1 {
+        format!(" (+{} more)", sources.len() - 1)
+    } else {
+        String::new()
+    };
+    let (question, title, meta, makes, unit) = match action {
+        PdfPassword => (
+            "password",
+            format!("Lock {name}{others}"),
+            "Needed to open the copy · never saved".to_string(),
+            plain,
+            "",
+        ),
+        AudioTrim | VideoTrim => (
+            "trim",
+            format!("Trim {name}{others}"),
+            match facts.duration_ms {
+                Some(d) => format!("Length {}", clock(d)),
+                None => "Type start and end as m:ss".to_string(),
+            },
+            plain,
+            "",
+        ),
+        ImageFitCustom | VideoFitCustom => {
+            let ext = if action == ImageFitCustom {
+                "jpg"
+            } else {
+                "mp4"
+            };
+            (
+                "size",
+                format!("Fit {name}{others} under…"),
+                format!(
+                    "Now {}",
+                    human_size(
+                        sources
+                            .first()
+                            .and_then(|s| std::fs::metadata(s).ok())
+                            .map(|m| m.len())
+                            .unwrap_or(0)
+                    )
+                ),
+                format!("{stem}{{size}}.{ext}"),
+                if action == ImageFitCustom { "kb" } else { "mb" },
+            )
+        }
+        _ => {
+            let ext = sources
+                .first()
+                .and_then(|p| p.extension())
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .map(|e| {
+                    if e == "jpg" || e == "jpeg" {
+                        "jpg"
+                    } else {
+                        "png"
+                    }
+                })
+                .unwrap_or("png");
+            (
+                "resize",
+                format!("Resize {name}{others} to…"),
+                match (facts.width, facts.height) {
+                    (Some(w), Some(h)) => format!("Now {w} × {h} px"),
+                    _ => "Width × height in pixels".to_string(),
+                },
+                format!("{stem}-{{w}}x{{h}}.{ext}"),
+                "",
+            )
+        }
+    };
+    AskPayload {
+        action,
+        question,
+        title,
+        meta,
+        makes,
+        unit,
+        duration_ms: facts.duration_ms,
+        width: facts.width,
+        height: facts.height,
+        in_more,
+    }
+}
+
+/// `m:ss` (or `h:mm:ss`) for the trim card.
+fn clock(ms: u64) -> String {
+    let s = ms / 1000;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// Check the answer and keep only the fields this action uses.
+pub fn validate_answer(
+    action: ActionId,
+    params: &JobParams,
+    facts: &AskFacts,
+) -> Result<JobParams, String> {
+    use ActionId::*;
+    match action {
+        PdfPassword => {
+            let pw = params.password.clone().unwrap_or_default();
+            if pw.is_empty() {
+                return Err("Type a password.".into());
+            }
+            if pw.chars().count() > 127 {
+                return Err("Use 127 characters or fewer.".into());
+            }
+            Ok(JobParams {
+                password: Some(pw),
+                ..Default::default()
+            })
+        }
+        AudioTrim | VideoTrim => {
+            let (Some(start), Some(end)) = (params.start_ms, params.end_ms) else {
+                return Err("Type a start and an end, like 0:30.".into());
+            };
+            if end <= start {
+                return Err("The end has to be after the start.".into());
+            }
+            if let Some(d) = facts.duration_ms
+                && start >= d
+            {
+                return Err(format!("The file is only {} long.", clock(d)));
+            }
+            let end = facts.duration_ms.map_or(end, |d| end.min(d));
+            Ok(JobParams {
+                start_ms: Some(start),
+                end_ms: Some(end),
+                ..Default::default()
+            })
+        }
+        ImageFitCustom | VideoFitCustom => {
+            let target = params.target_bytes.unwrap_or(0);
+            let min = if action == ImageFitCustom {
+                5 * 1024
+            } else {
+                200 * 1024
+            };
+            if target < min {
+                return Err(format!("Pick at least {}.", crate::engine::size_label(min)));
+            }
+            if target > 4 * 1024 * 1024 * 1024 {
+                return Err("Pick 4096 MB or less.".into());
+            }
+            Ok(JobParams {
+                target_bytes: Some(target),
+                ..Default::default()
+            })
+        }
+        ImageResize => {
+            let (Some(w), Some(h)) = (params.width, params.height) else {
+                return Err("Type a width and a height.".into());
+            };
+            if !(1..=16384).contains(&w) || !(1..=16384).contains(&h) {
+                return Err("Use 1 to 16384 pixels.".into());
+            }
+            Ok(JobParams {
+                width: Some(w),
+                height: Some(h),
+                ..Default::default()
+            })
+        }
+        _ => Ok(JobParams::default()),
     }
 }
 
@@ -685,37 +1256,108 @@ fn subtitle_for(sources: &[PathBuf], outputs: &[PathBuf], index: usize) -> Strin
     }
 }
 
-fn progress_title(action: ActionId) -> &'static str {
+/// Name of what is being made, for titles: `JPG`, `100 KB`, `a password`.
+fn target_word(action: ActionId) -> &'static str {
+    use ActionId::*;
     match action {
-        ActionId::ImageFit100Kb => "Shrinking to fit 100 KB",
-        ActionId::ImageFit1Mb => "Shrinking to fit 1 MB",
-        ActionId::ImageFit50Kb => "Shrinking to fit 50 KB",
-        ActionId::ImageJpg => "Converting to JPG",
-        ActionId::ImagePdf => "Converting to PDF",
-        ActionId::ImageWebp => "Converting to WebP",
-        ActionId::ImageCompress => "Compressing",
-        _ => "Working",
+        ImageJpg | PdfJpg => "JPG",
+        ImagePdf | DocxPdf => "PDF",
+        ImageWebp => "WebP",
+        ImageAvif => "AVIF",
+        ImageTiff => "TIFF",
+        ImageGif | VideoGif => "GIF",
+        ImageBmp => "BMP",
+        ImageIco => "ICO",
+        PdfPng | DocxPng => "PNG",
+        VideoMp4 => "MP4",
+        VideoMov => "MOV",
+        VideoMkv => "MKV",
+        VideoWebm => "WebM",
+        VideoMp3 | AudioMp3 => "MP3",
+        VideoM4a | AudioM4a => "M4A",
+        VideoWav | AudioWav => "WAV",
+        AudioFlac => "FLAC",
+        PdfText | DocxText => "text",
+        DocxHtml => "HTML",
+        DocxZip => "ZIP",
+        _ => "",
     }
 }
 
-fn short_action(action: ActionId) -> &'static str {
+fn fit_target(action: ActionId, params: &JobParams) -> Option<String> {
+    use ActionId::*;
+    let bytes = match action {
+        ImageFit50Kb => 50 * 1024,
+        ImageFit100Kb => 100 * 1024,
+        ImageFit200Kb => 200 * 1024,
+        ImageFit500Kb => 500 * 1024,
+        ImageFit1Mb => 1024 * 1024,
+        ImageFit2Mb => 2 * 1024 * 1024,
+        VideoFit10Mb => 10 * 1024 * 1024,
+        VideoFit20Mb => 20 * 1024 * 1024,
+        VideoFit25Mb => 25 * 1024 * 1024,
+        ImageFitCustom | VideoFitCustom => params.target_bytes?,
+        _ => return None,
+    };
+    Some(crate::engine::size_label(bytes))
+}
+
+fn progress_title(action: ActionId, params: &JobParams) -> String {
+    use ActionId::*;
+    if let Some(size) = fit_target(action, params) {
+        return format!("Shrinking to fit {size}");
+    }
     match action {
-        ActionId::ImageFit100Kb => "Fit under 100 KB",
-        ActionId::ImageFit1Mb => "Fit under 1 MB",
-        ActionId::ImageFit50Kb => "Fit under 50 KB",
-        ActionId::ImageJpg => "Convert to JPG",
-        ActionId::ImagePdf => "Convert to PDF",
-        ActionId::ImageWebp => "Convert to WebP",
-        ActionId::ImageCompress => "Compress",
-        _ => "Save",
+        ImageCompress | VideoCompress | PdfCompress => "Compressing".into(),
+        ImageResize => "Resizing".into(),
+        PdfText | DocxText => "Pulling out the text".into(),
+        PdfPassword => "Adding a password".into(),
+        PdfMerge => "Merging".into(),
+        PdfSplit => "Splitting into pages".into(),
+        DocxZip => "Zipping".into(),
+        VideoMp3 | VideoM4a | VideoWav => "Pulling out the sound".into(),
+        VideoTrim | AudioTrim => "Trimming".into(),
+        AudioEvenOut => "Evening out the volume".into(),
+        AudioJoin => "Joining".into(),
+        More => "Working".into(),
+        _ => format!("Converting to {}", target_word(action)),
     }
 }
 
-fn badge(action: ActionId) -> Option<String> {
+fn short_action(action: ActionId) -> String {
+    use ActionId::*;
     match action {
-        ActionId::ImageFit100Kb => Some("UNDER 100 KB".into()),
-        ActionId::ImageFit1Mb => Some("UNDER 1 MB".into()),
-        ActionId::ImageFit50Kb => Some("UNDER 50 KB".into()),
+        ImageFit50Kb => "Fit under 50 KB".into(),
+        ImageFit100Kb => "Fit under 100 KB".into(),
+        ImageFit200Kb => "Fit under 200 KB".into(),
+        ImageFit500Kb => "Fit under 500 KB".into(),
+        ImageFit1Mb => "Fit under 1 MB".into(),
+        ImageFit2Mb => "Fit under 2 MB".into(),
+        VideoFit10Mb => "Fit under 10 MB".into(),
+        VideoFit20Mb => "Fit under 20 MB".into(),
+        VideoFit25Mb => "Fit under 25 MB".into(),
+        ImageFitCustom | VideoFitCustom => "Fit under a size".into(),
+        ImageCompress | VideoCompress | PdfCompress => "Compress".into(),
+        ImageResize => "Resize".into(),
+        PdfText | DocxText => "Text".into(),
+        PdfPassword => "Password".into(),
+        PdfMerge => "Merge".into(),
+        PdfSplit => "Split".into(),
+        VideoTrim | AudioTrim => "Trim".into(),
+        AudioEvenOut => "Even out".into(),
+        AudioJoin => "Join".into(),
+        More => "Save".into(),
+        _ => format!("Convert to {}", target_word(action)),
+    }
+}
+
+fn badge(action: ActionId, params: &JobParams) -> Option<String> {
+    use ActionId::*;
+    if let Some(size) = fit_target(action, params) {
+        return Some(format!("UNDER {size}"));
+    }
+    match action {
+        PdfPassword => Some("LOCKED".into()),
         _ => None,
     }
 }
@@ -1018,5 +1660,114 @@ mod tests {
         assert_eq!(fs::read(&src).unwrap(), before, "original untouched");
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn answers_are_checked_and_trimmed_to_what_the_action_uses() {
+        let facts = AskFacts {
+            duration_ms: Some(60_000),
+            ..Default::default()
+        };
+        let none = JobParams::default();
+        assert!(validate_answer(ActionId::PdfPassword, &none, &facts).is_err());
+        let pw = JobParams {
+            password: Some("s3cret".into()),
+            start_ms: Some(5),
+            ..Default::default()
+        };
+        let ok = validate_answer(ActionId::PdfPassword, &pw, &facts).unwrap();
+        assert_eq!(ok.password.as_deref(), Some("s3cret"));
+        assert_eq!(ok.start_ms, None, "only the password travels");
+        assert!(!format!("{ok:?}").contains("s3cret"), "Debug hides it");
+
+        let trim = |s, e| JobParams {
+            start_ms: Some(s),
+            end_ms: Some(e),
+            ..Default::default()
+        };
+        assert!(validate_answer(ActionId::AudioTrim, &trim(10, 5), &facts).is_err());
+        assert!(validate_answer(ActionId::AudioTrim, &trim(70_000, 80_000), &facts).is_err());
+        let clamped = validate_answer(ActionId::VideoTrim, &trim(1_000, 90_000), &facts).unwrap();
+        assert_eq!(clamped.end_ms, Some(60_000));
+
+        let size = |b| JobParams {
+            target_bytes: Some(b),
+            ..Default::default()
+        };
+        assert!(validate_answer(ActionId::ImageFitCustom, &size(1024), &facts).is_err());
+        assert!(validate_answer(ActionId::ImageFitCustom, &size(300 * 1024), &facts).is_ok());
+        assert!(validate_answer(ActionId::VideoFitCustom, &size(100 * 1024), &facts).is_err());
+
+        let wh = |w, h| JobParams {
+            width: Some(w),
+            height: Some(h),
+            ..Default::default()
+        };
+        assert!(validate_answer(ActionId::ImageResize, &wh(0, 10), &facts).is_err());
+        assert!(validate_answer(ActionId::ImageResize, &wh(800, 600), &facts).is_ok());
+    }
+
+    #[test]
+    fn more_payload_counts_match_the_chips() {
+        let dir = temp_dir("more");
+        let src = dir.join("photo.png");
+        write_noisy_png(&src, 64, 48);
+        let p = more_payload(FileKind::Image, std::slice::from_ref(&src));
+        assert_eq!(p.title, "What should photo.png become?");
+        assert!(p.meta.starts_with("PNG · "), "{}", p.meta);
+        let shown: usize = p.groups.iter().map(|g| g.rows.len()).sum();
+        assert_eq!(p.total, shown);
+        let pdf = p.groups[0].rows.iter().find(|r| r.label == "PDF").unwrap();
+        assert_eq!(pdf.desc, "One page, the photo at full size → photo.pdf");
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json["groups"][0]["rows"][0]["id"], "imageJpg");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn titles_badges_and_done_names_cover_new_actions() {
+        let none = JobParams::default();
+        assert_eq!(
+            progress_title(ActionId::VideoMov, &none),
+            "Converting to MOV"
+        );
+        assert_eq!(
+            progress_title(ActionId::ImageFit200Kb, &none),
+            "Shrinking to fit 200 KB"
+        );
+        let custom = JobParams {
+            target_bytes: Some(300 * 1024),
+            ..Default::default()
+        };
+        assert_eq!(
+            badge(ActionId::ImageFitCustom, &custom).as_deref(),
+            Some("UNDER 300 KB")
+        );
+        assert_eq!(short_action(ActionId::AudioTrim), "Trim");
+
+        let out = crate::engine::run::JobOutput {
+            outputs: vec![p("resume-page-1.pdf"), p("resume-page-2.pdf")],
+            old_total: 10,
+            new_total: 12,
+        };
+        let done = done_payload("j", ActionId::PdfSplit, &none, &[p("resume.pdf")], &out);
+        assert_eq!(done.output_name, "2 pages");
+        assert_eq!(done.n_files, 2);
+        let ask = ask_payload(
+            ActionId::ImageResize,
+            &[p("photo.jpeg")],
+            &AskFacts {
+                width: Some(4032),
+                height: Some(3024),
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(ask.makes, "photo-{w}x{h}.jpg");
+        assert_eq!(ask.meta, "Now 4032 × 3024 px");
+    }
+
+    fn p(s: &str) -> PathBuf {
+        PathBuf::from(s)
     }
 }
