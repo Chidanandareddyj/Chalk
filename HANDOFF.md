@@ -21,14 +21,16 @@ Two DoD items still need a human on a real desktop: the manual Recycle Bin check
 
 ### Phase 4 — cancel, undo, error, names
 
-- **Cancel:** image jobs poll the `AtomicBool` between quality steps and delete `.part`; FFmpeg jobs get a real kill — `engine/ffmpeg.rs` wraps the child in a Windows Job Object and `TerminateJobObject` on cancel (`job_object_terminate_kills_child_quickly` test). `.part` cleanup verified (`image_cancel_stops_before_writing_output_and_cleans_part`, `cancel_during_fit_cleans_part`).
+- **Cancel:** image jobs poll the `JobCancellation` flag between quality steps and delete `.part`, with `1424c87` making the final rename atomic against cancel; FFmpeg jobs get a real kill — `engine/ffmpeg.rs` wraps the child in a Windows Job Object and `TerminateJobObject` on cancel (`job_object_terminate_kills_child_quickly` test). `.part` cleanup verified (`image_cancel_stops_before_writing_output_and_cleans_part`, `cancel_during_fit_cleans_part`).
 - **Undo:** `job/undo.rs` uses `IFileOperation` + `FOF_ALLOWUNDO` — the shell’s own Recycle Bin path — over only that job’s `output_paths`. `undo_recycles_output_and_keeps_original` asserts the output is gone and the original is byte-identical.
 - **Errors:** plain-English `EngineError` (technical detail logged, not shown); truncated PNG/MP4 inputs produce the error card without leaking a `.part` (`image_truncated_file_returns_plain_english_error_without_part_file`, `truncated_mp4_probe_or_run_errors_cleanly`).
 - **Collision names:** `names.rs` tests cover `-2`/`-3`, same-extension self-collision, and size suffixes.
+- **Atomic cancel/commit (`1424c87` "Make image cancellation atomic with output commit"):** `engine/image.rs` `JobCancellation` replaces the bare `AtomicBool` — a fast flag is still polled during encoding, and a mutex serializes the final `.part` → output rename against `cancel()`. If cancel wins, committed outputs from that job are removed; if the commit already landed, cancel is refused and the Done card proceeds. `MoveFileW` (no-replace) on Windows so a pre-existing destination is never overwritten. Covered by `cancel_between_final_check_and_commit_leaves_no_output_or_part` (deterministic finalization-boundary race) and `cancel_cleanup_never_removes_a_preexisting_destination`. `manager.rs` routes `cancel()`/`finish()` through the same control object; a cancelled job can no longer show a Done card.
 
 ### Checks run
 
-- `cargo test`: **78 passed, 0 failed** (includes `fit_under` ≤ target, end-to-end image job, cancel cleanup, undo, names, FFmpeg Job Object kill).
+- `cargo test`: **80 passed, 0 failed** at `1424c87` (includes `fit_under` ≤ target, end-to-end image job, cancel cleanup, atomic cancel/commit race, pre-existing-destination preservation, undo, names, FFmpeg Job Object kill).
+- `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build`: all clean at `1424c87`.
 - `npm test` (`node --test src/lib/format.test.ts`): **2 passed**.
 - Earlier phases: `cargo clippy -D warnings` clean, `cargo build` and `npm run build` pass.
 
@@ -38,14 +40,16 @@ Two DoD items still need a human on a real desktop: the manual Recycle Bin check
 - `screenshots/phase-3-done.png` (420×280) vs `mockups/done.png`
 - `screenshots/phase-4-error.png` (386×280) vs `mockups/error.png`
 
-The captures are card-region crops; the mockups are full 1440×900 screens, so a direct pixel diff isn’t meaningful — the owner should eyeball them.
+The captures are card-region crops; the mockups are full 1440×900 screens, so a direct pixel diff isn’t meaningful — the owner should eyeball them. Note: the existing `phase-3-progress.png` and `phase-4-error.png` captures are cropped at the right edge — the full card controls and right-side text are not visible — so they must be recaptured before the visual DoD can be judged.
 
 ## Does not work / limitations / outstanding
 
 - **Recycle Bin manual check — OUTSTANDING.** Undo calls the real `IFileOperation`/`FOF_ALLOWUNDO` path and the test confirms the file leaves its folder, but nobody has opened the Recycle Bin on a real desktop to confirm the file is actually there and restorable. DoD requires this manual check.
 - **Real Explorer drag still not automated.** Same caveat as Phase 2: drop→job is wired through `DropOutcome` and covered by unit/integration tests, but no live Explorer drag has been run in this harness. Needs one manual `photo.png` drag on the desktop.
+- **Card actions not exercised live.** Open / Show in Explorer / Copy / Undo and the UI-level Cancel / Try again buttons are wired and unit-tested at the manager/engine layer, but no one has clicked them on the real desktop against a real done/error card. Remains outstanding pending the acceptance pass.
 - **Visual match unverified.** This environment cannot render images, so progress/done/error cards are compared to mockups only by code/tokens, not pixels. If the owner spots a gap, fix in Phase 8 or on request — do not restyle silently.
 - **FFmpeg path is plumbed but not exercised end-to-end** for video/audio (Phase 5). `h264_mf` remains the shipped encoder per `NOTICE`.
+- **Pre-Phase-5 blocker — FFmpeg deletes the destination before running** (`engine/ffmpeg.rs` ~line 295: `let _ = fs::remove_file(final_path)`). If the job is then cancelled or fails, a pre-existing user file at that path is already gone. The image engine now uses no-replace `MoveFileW`; the FFmpeg path needs the same treatment (planned unique temp output + atomic no-replace commit) before Phase 5 video/audio work. Not changed in `1424c87`.
 - **All 8 image-wheel tiles are live, not just the fits.** `catalog.rs` shows JPG / PDF / WebP / Compress / More / 1 MB / 100 KB / 50 KB, and `engine/image.rs::run_image_action` implements every non-More action (convert, compress, `to_pdf`, three `fit_under` sizes). Phase 5 still owns the other file types' wheels and FFmpeg-backed engines.
 - **Non-image wheels appear but cannot convert yet.** `kind_of` already detects video/pdf/docx/audio and `catalog::wheel` returns their tiles, so a drag of `intro.mp4` shows the video wheel. A drop produces real output names via `output_plan`, shows the progress card, then `run_image_action` hits its `other` arm → error card `Couldn't run that action.` / `This image action is not available.` (`engine/image.rs:280`). Safe failure — no writes — but the copy says "image action" even for a video, and the wheels are effectively Phase 5 previews. Flag for owner whether to hide non-image kinds until Phase 5.
 - Carried over from Phase 2: synchronous thumbnail load on DragEnter, no mid-drag display reflow, no SVG grain, stock `.icns`/logo placeholders.
