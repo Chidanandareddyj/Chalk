@@ -5,13 +5,16 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
+};
+use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_PROPERTIES, ID2D1Bitmap};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IDropTarget, OleInitialize, RegisterDragDrop, RevokeDragDrop};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -35,12 +38,13 @@ use crate::overlay::drop_target::DropTarget;
 use crate::overlay::fonts::{PrivateFonts, load_private_fonts};
 use crate::overlay::hit::{Hit, hit_test};
 use crate::overlay::paint::{D2DPainter, PuckState, WheelPaint, WheelText};
-use crate::overlay::thumb::load_thumbnail;
+use crate::overlay::thumb::{ThumbPixels, decode_thumbnail_pixels};
 
 const PUCK_CLASS_NAME: PCWSTR = w!("ChalkPuckWindow");
 const OVERLAY_CLASS_NAME: PCWSTR = w!("ChalkOverlayWindow");
 const WM_CHALK_SET_PUCK: u32 = WM_APP + 1;
 const WM_CHALK_SET_CORNER: u32 = WM_APP + 2;
+const WM_CHALK_THUMB_READY: u32 = WM_APP + 3;
 
 static CLASS_REGISTERED: OnceLock<Result<(), windows::core::Error>> = OnceLock::new();
 static OVERLAY_CLASS_REGISTERED: OnceLock<Result<(), windows::core::Error>> = OnceLock::new();
@@ -126,6 +130,21 @@ struct WheelSession {
     thumb_rect: RECT,
     source_label: String,
     thumb: Option<ID2D1Bitmap>,
+    /// Last drag point in screen pixels; display/DPI changes re-aim the thumb
+    /// and re-hit-test from it.
+    cursor: POINT,
+    /// Identifies this drag so a late thumbnail cannot land on a newer one.
+    serial: u64,
+    /// Bumped per thumbnail request; only the newest decode is applied.
+    thumb_gen: u64,
+}
+
+/// A decoded drag thumbnail handed back from the worker thread. `serial` and
+/// `rev` match `WheelSession`; stale results are dropped on receipt.
+struct ThumbResult {
+    serial: u64,
+    rev: u64,
+    pixels: Option<ThumbPixels>,
 }
 
 impl WheelSession {
@@ -158,6 +177,11 @@ pub struct WheelUi {
     fonts: PrivateFonts,
     text: WheelText,
     session: Option<WheelSession>,
+    next_serial: u64,
+    /// Decode results posted back by worker threads; drained on the UI thread
+    /// when `WM_CHALK_THUMB_READY` arrives. `Arc<Mutex>` because the worker is
+    /// `Send` while `WheelUi` itself stays on the UI thread.
+    thumb_results: Arc<Mutex<Vec<ThumbResult>>>,
 }
 
 impl WheelUi {
@@ -208,6 +232,7 @@ impl WheelUi {
                 session.hover = hover;
                 session.muted = muted;
                 session.thumb_rect = thumb_rect;
+                session.cursor = pt;
             }
             unsafe {
                 let _ = SetWindowPos(
@@ -251,12 +276,18 @@ impl WheelUi {
             thumb_rect: thumb_window_rect(pt, dpi),
             source_label,
             thumb: None,
+            cursor: pt,
+            serial: self.next_serial,
+            thumb_gen: 0,
         };
-        session.thumb = load_thumb_bitmap(&self.painter, &session, dpi);
+        self.next_serial += 1;
         session.hover = hover_of(&session, pt);
         session.muted = muted_of(&session, pt);
 
         self.session = Some(session);
+        // Decode the shell thumbnail off the drag path; the painter shows the
+        // slate placeholder until `WM_CHALK_THUMB_READY` lands.
+        self.queue_thumb_decode();
 
         unsafe {
             let _ = SetWindowPos(
@@ -320,6 +351,7 @@ impl WheelUi {
             session.hover = hover;
             session.muted = muted;
             session.thumb_rect = thumb_rect;
+            session.cursor = pt;
         }
 
         unsafe {
@@ -412,6 +444,192 @@ impl WheelUi {
             eprintln!("chalk: failed to paint drag thumb: {err}");
         }
     }
+
+    /// Spawns the shell-thumbnail decode on a worker thread. `DragEnter` must
+    /// not wait on `SHCreateItemFromParsingName`/`GetImage`; the result comes
+    /// back through `thumb_results` and `WM_CHALK_THUMB_READY`.
+    fn queue_thumb_decode(&mut self) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        session.thumb_gen += 1;
+        let rev = session.thumb_gen;
+        let serial = session.serial;
+        let dpi = session.dpi;
+        let Some(path) = session.paths.first().cloned() else {
+            return;
+        };
+        let (width, height) = thumb_bitmap_px(dpi);
+        let results = Arc::clone(&self.thumb_results);
+        // HWND is a raw pointer; carry it as isize so the closure is Send.
+        let wheel_hwnd = self.wheel_hwnd.0 as isize;
+
+        std::thread::spawn(move || {
+            let pixels = decode_thumbnail_pixels(&path, width, height);
+            if let Ok(mut queue) = results.lock() {
+                queue.push(ThumbResult {
+                    serial,
+                    rev,
+                    pixels,
+                });
+            }
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(wheel_hwnd as *mut c_void)),
+                    WM_CHALK_THUMB_READY,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    /// Applies queued thumbnail decodes. Runs on the UI thread (from the wheel
+    /// wnd proc or tests); only the newest decode for the live session wins,
+    /// and the D2D bitmap is created here because the factory is
+    /// single-threaded.
+    fn pump_thumb_results(&mut self) {
+        let results = match self.thumb_results.lock() {
+            Ok(mut queue) => std::mem::take(&mut *queue),
+            Err(_) => return,
+        };
+        if results.is_empty() {
+            return;
+        }
+
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let serial = session.serial;
+        let rev = session.thumb_gen;
+        let pixels = results
+            .into_iter()
+            .filter(|r| r.serial == serial && r.rev == rev)
+            .filter_map(|r| r.pixels)
+            .next_back();
+
+        let Some(pixels) = pixels else {
+            return;
+        };
+
+        let rt = self.painter.render_target();
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let size = D2D_SIZE_U {
+            width: pixels.width,
+            height: pixels.height,
+        };
+        let bitmap = unsafe {
+            rt.CreateBitmap(
+                size,
+                Some(pixels.bgra.as_ptr().cast::<c_void>()),
+                pixels.width * 4,
+                std::ptr::from_ref(&props),
+            )
+        };
+
+        match bitmap {
+            Ok(bitmap) => {
+                if let Some(session) = self.session.as_mut() {
+                    session.thumb = Some(bitmap);
+                }
+                self.repaint_thumb();
+            }
+            Err(err) => eprintln!("chalk: failed to create drag thumbnail bitmap: {err}"),
+        }
+    }
+
+    /// Re-lays out the open wheel for a new work area / DPI. Called for
+    /// `WM_DPICHANGED` (`dpi_hint` = suggested DPI) and `WM_DISPLAYCHANGE`
+    /// (`dpi_hint` = 0, re-read from the window). The wheel centre is derived
+    /// from the corner and work area, so it only moves when the work area or
+    /// DPI actually requires it; the drag session and hover geometry are kept.
+    fn on_display_metrics(&mut self, hwnd: HWND, dpi_hint: u32) {
+        if hwnd != self.wheel_hwnd || self.session.is_none() {
+            return;
+        }
+        let dpi = if dpi_hint != 0 {
+            dpi_hint
+        } else {
+            window_dpi(self.wheel_hwnd)
+        };
+        if dpi == 0 {
+            return;
+        }
+        self.relayout_session(dpi);
+    }
+
+    fn relayout_session(&mut self, dpi: u32) {
+        let Some(old) = self.session.as_ref() else {
+            return;
+        };
+        let old_dpi = old.dpi;
+        let cursor = old.cursor;
+
+        let work = primary_work_area();
+        let puck = puck_rect(self.corner, work, dpi);
+        let center = wheel_center_px(self.corner, work, dpi);
+        let win_rect = wheel_window_rect(center, puck, dpi);
+        let thumb_rect = thumb_window_rect(cursor, dpi);
+
+        if let Some(session) = self.session.as_mut() {
+            session.dpi = dpi;
+            session.center = center;
+            session.win_rect = win_rect;
+            session.thumb_rect = thumb_rect;
+        }
+
+        // The cursor did not move but the wheel did: re-hit-test from the last
+        // drag point so hover/caption stay truthful.
+        let (hover, muted) = {
+            let session = self.session.as_ref().expect("session");
+            (hover_of(session, cursor), muted_of(session, cursor))
+        };
+        if let Some(session) = self.session.as_mut() {
+            session.hover = hover;
+            session.muted = muted;
+        }
+
+        // The bitmap was decoded at the old DPI's pixel size; re-decode.
+        if dpi != old_dpi
+            && let Some(session) = self.session.as_mut()
+        {
+            session.thumb = None;
+        }
+        if dpi != old_dpi {
+            self.queue_thumb_decode();
+        }
+
+        unsafe {
+            let _ = SetWindowPos(
+                self.wheel_hwnd,
+                None,
+                win_rect.left,
+                win_rect.top,
+                win_rect.right - win_rect.left,
+                win_rect.bottom - win_rect.top,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER,
+            );
+            let _ = SetWindowPos(
+                self.thumb_hwnd,
+                None,
+                thumb_rect.left,
+                thumb_rect.top,
+                thumb_rect.right - thumb_rect.left,
+                thumb_rect.bottom - thumb_rect.top,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER,
+            );
+        }
+
+        self.repaint_wheel();
+        self.repaint_thumb();
+    }
 }
 
 /// The muted tile under the cursor, so the caption can say why it's off.
@@ -455,17 +673,6 @@ fn hover_of(session: &WheelSession, pt: POINT) -> Option<usize> {
         }
         _ => None,
     }
-}
-
-fn load_thumb_bitmap(
-    painter: &D2DPainter,
-    session: &WheelSession,
-    dpi: u32,
-) -> Option<ID2D1Bitmap> {
-    let path: &Path = session.paths.first()?;
-    let target: windows::Win32::Graphics::Direct2D::ID2D1RenderTarget = painter.render_target();
-    let (width, height) = thumb_bitmap_px(dpi);
-    load_thumbnail(&target, path, width, height)
 }
 
 fn thumb_bitmap_px(dpi: u32) -> (i32, i32) {
@@ -614,7 +821,16 @@ impl Overlay {
             fonts,
             text,
             session: None,
+            next_serial: 0,
+            thumb_results: Arc::new(Mutex::new(Vec::new())),
         }));
+
+        // The wheel wnd proc reaches the shared UI through GWLP_USERDATA. The
+        // Rc is kept alive by `Overlay::ui` and both `IDropTarget`s, which
+        // outlive the HWNDs (`destroy_all` runs before they drop).
+        unsafe {
+            SetWindowLongPtrW(wheel_hwnd, GWLP_USERDATA, Rc::as_ptr(&ui) as isize);
+        }
 
         let drop_puck = DropTarget::create(Rc::clone(&ui), handler.clone());
         let drop_wheel = DropTarget::create(Rc::clone(&ui), handler);
@@ -815,6 +1031,14 @@ fn register_overlay_class() -> windows::core::Result<()> {
     res.clone()
 }
 
+/// `GWLP_USERDATA` on the wheel HWND holds `*const RefCell<WheelUi>` (see
+/// `Overlay::create_with_handler`). Returns `None` for the thumb HWND and any
+/// window that never got one.
+unsafe fn wheel_ui(hwnd: HWND) -> Option<*const RefCell<WheelUi>> {
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const RefCell<WheelUi>;
+    if ptr.is_null() { None } else { Some(ptr) }
+}
+
 unsafe extern "system" fn overlay_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -827,6 +1051,33 @@ unsafe extern "system" fn overlay_wnd_proc(
             WM_ERASEBKGND => LRESULT(1),
             WM_CLOSE => {
                 let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_DPICHANGED => {
+                // Reflow the open wheel ourselves; the suggested rect in
+                // lparam is for normal windows, ours is work-area derived.
+                let new_dpi = (wparam.0 & 0xFFFF) as u32;
+                if let Some(ui) = wheel_ui(hwnd)
+                    && let Ok(mut ui) = (*ui).try_borrow_mut()
+                {
+                    ui.on_display_metrics(hwnd, new_dpi);
+                }
+                LRESULT(0)
+            }
+            WM_DISPLAYCHANGE => {
+                if let Some(ui) = wheel_ui(hwnd)
+                    && let Ok(mut ui) = (*ui).try_borrow_mut()
+                {
+                    ui.on_display_metrics(hwnd, 0);
+                }
+                LRESULT(0)
+            }
+            WM_CHALK_THUMB_READY => {
+                if let Some(ui) = wheel_ui(hwnd)
+                    && let Ok(mut ui) = (*ui).try_borrow_mut()
+                {
+                    ui.pump_thumb_results();
+                }
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -927,6 +1178,7 @@ unsafe extern "system" fn puck_wnd_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
         CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, ReleaseDC, SRCCOPY,
@@ -1342,6 +1594,172 @@ mod tests {
         overlay.demo_drag_leave();
         assert!(overlay.demo_drop_at(merge).is_none());
 
+        overlay.destroy_all();
+    }
+
+    fn fake_thumb_pixels() -> ThumbPixels {
+        // 2x2 opaque blue, premultiplied BGRA.
+        ThumbPixels {
+            width: 2,
+            height: 2,
+            bgra: vec![
+                255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
+            ],
+        }
+    }
+
+    #[test]
+    fn thumb_decodes_async_and_only_live_session_results_apply() {
+        let overlay = Overlay::create(Corner::BottomRight).expect("create overlay");
+        let dpi = primary_monitor_dpi();
+        let work = primary_work_area();
+        let center = wheel_center_px(Corner::BottomRight, work, dpi);
+        let cursor = ring_point(center, 195.0, 190.0, dpi);
+        overlay.show_demo_wheel(vec![PathBuf::from("photo.png")], cursor);
+
+        // DragEnter returned without waiting on the shell decode.
+        let (serial, rev) = {
+            let ui = overlay.ui.borrow();
+            let session = ui.session.as_ref().expect("session");
+            assert!(session.thumb.is_none());
+            assert!(session.thumb_gen >= 1);
+            (session.serial, session.thumb_gen)
+        };
+
+        {
+            let mut ui = overlay.ui.borrow_mut();
+            let mut queue = ui.thumb_results.lock().unwrap();
+            // A result for a different drag must be ignored.
+            queue.push(ThumbResult {
+                serial: serial + 999,
+                rev,
+                pixels: Some(fake_thumb_pixels()),
+            });
+            queue.push(ThumbResult {
+                serial,
+                rev,
+                pixels: Some(fake_thumb_pixels()),
+            });
+            drop(queue);
+            ui.pump_thumb_results();
+        }
+
+        assert!(
+            overlay
+                .ui
+                .borrow()
+                .session
+                .as_ref()
+                .expect("session")
+                .thumb
+                .is_some(),
+            "thumbnail bitmap installed on the UI thread"
+        );
+        assert!(
+            overlay.ui.borrow().thumb_results.lock().unwrap().is_empty(),
+            "stale results drained"
+        );
+
+        overlay.demo_drag_leave();
+        overlay.destroy_all();
+    }
+
+    #[test]
+    fn wheel_reflows_on_dpi_and_display_change() {
+        let overlay = Overlay::create(Corner::BottomRight).expect("create overlay");
+        let dpi = primary_monitor_dpi();
+        let work = primary_work_area();
+        let center = wheel_center_px(Corner::BottomRight, work, dpi);
+        let cursor = ring_point(center, 180.0, 150.0, dpi);
+        overlay.show_demo_wheel(vec![PathBuf::from("photo.png")], cursor);
+
+        // Install a fake thumbnail so the DPI-change re-decode is observable.
+        {
+            let mut ui = overlay.ui.borrow_mut();
+            let (serial, rev) = {
+                let session = ui.session.as_ref().expect("session");
+                (session.serial, session.thumb_gen)
+            };
+            ui.thumb_results.lock().unwrap().push(ThumbResult {
+                serial,
+                rev,
+                pixels: Some(fake_thumb_pixels()),
+            });
+            ui.pump_thumb_results();
+        }
+        assert!(
+            overlay
+                .ui
+                .borrow()
+                .session
+                .as_ref()
+                .unwrap()
+                .thumb
+                .is_some()
+        );
+
+        let wheel = overlay.wheel_hwnd();
+
+        // 150% DPI: the wheel, thumb and hit geometry move to the 144-DPI
+        // work-area layout; the session survives.
+        let gen_before = overlay.ui.borrow().session.as_ref().unwrap().thumb_gen;
+        unsafe {
+            SendMessageW(
+                wheel,
+                WM_DPICHANGED,
+                Some(WPARAM((144 << 16) | 144)),
+                Some(LPARAM(0)),
+            );
+        }
+        {
+            let ui = overlay.ui.borrow();
+            let session = ui.session.as_ref().expect("session after DPI change");
+            assert_eq!(session.dpi, 144);
+            let work = primary_work_area();
+            let puck = puck_rect(Corner::BottomRight, work, 144);
+            assert_eq!(
+                session.center,
+                wheel_center_px(Corner::BottomRight, work, 144)
+            );
+            assert_eq!(
+                session.win_rect,
+                wheel_window_rect(session.center, puck, 144)
+            );
+            assert_eq!(session.thumb_rect, thumb_window_rect(session.cursor, 144));
+            assert!(session.thumb.is_none(), "stale-DPI bitmap dropped");
+            assert_eq!(
+                session.thumb_gen,
+                gen_before + 1,
+                "thumbnail re-decode queued"
+            );
+        }
+        let mut actual = RECT::default();
+        unsafe {
+            GetWindowRect(wheel, &mut actual).expect("wheel rect after DPI change");
+        }
+        assert_eq!(
+            actual,
+            overlay.ui.borrow().session.as_ref().unwrap().win_rect
+        );
+
+        // A display change re-reads the real window DPI and work area.
+        unsafe {
+            SendMessageW(wheel, WM_DISPLAYCHANGE, Some(WPARAM(32)), Some(LPARAM(0)));
+        }
+        {
+            let ui = overlay.ui.borrow();
+            let session = ui.session.as_ref().expect("session after display change");
+            let dpi = window_dpi(wheel);
+            assert_eq!(session.dpi, dpi);
+            let work = primary_work_area();
+            let puck = puck_rect(Corner::BottomRight, work, dpi);
+            assert_eq!(
+                session.win_rect,
+                wheel_window_rect(session.center, puck, dpi)
+            );
+        }
+
+        overlay.demo_drag_leave();
         overlay.destroy_all();
     }
 }
