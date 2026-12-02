@@ -4,6 +4,7 @@
 pub mod commit;
 pub mod ffmpeg;
 pub mod image;
+pub mod pdf;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;

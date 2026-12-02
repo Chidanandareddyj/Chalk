@@ -10,8 +10,9 @@
 //! have the recorded identity are removed, so a file someone else put at that
 //! path in the meantime is never deleted.
 
-use super::log_technical_error;
-use std::fs;
+use super::{EngineError, cancelled_error, display_name, log_technical_error};
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -169,6 +170,65 @@ impl Default for JobCancellation {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Write `bytes` as a brand-new file at `dst`: fresh `.part`, fsync, cancel
+/// check, then [`JobCancellation::commit_part_file`]. Never touches `src`
+/// (used only for error copy) and never replaces anything at `dst`.
+pub fn write_new_file(
+    src: &Path,
+    dst: &Path,
+    bytes: &[u8],
+    ctl: &JobCancellation,
+) -> Result<u64, EngineError> {
+    if ctl.is_cancelled() {
+        return Err(cancelled_error(src));
+    }
+    let part = fresh_part_path(dst);
+    let written = (|| -> Result<(), String> {
+        let file = File::create_new(&part).map_err(|e| e.to_string())?;
+        let mut writer = BufWriter::new(file);
+        writer.write_all(bytes).map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())?;
+        writer.get_ref().sync_all().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_file(&part);
+        log_technical_error("commit::write_new_file", &e);
+        return Err(save_failed(dst, e));
+    }
+    commit_or_cleanup(src, &part, dst, ctl)
+}
+
+/// Commit an already-written `.part`, removing it on failure.
+pub fn commit_or_cleanup(
+    src: &Path,
+    part: &Path,
+    dst: &Path,
+    ctl: &JobCancellation,
+) -> Result<u64, EngineError> {
+    if ctl.is_cancelled() {
+        let _ = fs::remove_file(part);
+        return Err(cancelled_error(src));
+    }
+    ctl.commit_part_file(part, dst).map_err(|e| {
+        let _ = fs::remove_file(part);
+        if ctl.is_cancelled() {
+            return cancelled_error(src);
+        }
+        log_technical_error("commit::commit", &e);
+        save_failed(dst, e)
+    })
+}
+
+/// The standard "couldn't save" error for `dst`.
+pub fn save_failed(dst: &Path, technical: impl Into<String>) -> EngineError {
+    EngineError::new(
+        format!("Couldn't write {}", display_name(dst)),
+        "Something went wrong while saving the new file. Nothing was made.",
+        technical,
+    )
 }
 
 /// The conventional `.part` name for `dst` (`photo-100kb.jpg.part`).

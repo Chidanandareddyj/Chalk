@@ -23,7 +23,11 @@ flate2 = "1"
 windows-numerics = "0.2"
 windows-core = "0.61"
 windows = { version = "0.61", features = [
+    "Data_Pdf",
+    "Foundation",
     "Foundation_Numerics",
+    "Storage",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
@@ -47,6 +51,10 @@ windows = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+lopdf = { version = "0.47", default-features = false }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+quick-xml = "0.42.0"
+base64 = "0.23.1"
 
 [dev-dependencies]
 png = "0.17"
