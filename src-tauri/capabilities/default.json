@@ -2,9 +2,12 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Tray process. No main window in Phase 0.",
-  "windows": [],
+  "windows": ["card"],
   "permissions": [
     "core:default",
+    "core:event:default",
+    "core:window:default",
+    "core:webview:default",
     "core:tray:default"
   ]
 }

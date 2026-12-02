@@ -1,4 +1,5 @@
 mod app;
+mod card_window;
 mod catalog;
 mod dpi;
 pub mod engine;
