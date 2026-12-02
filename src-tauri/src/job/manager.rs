@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -84,7 +84,7 @@ struct JobRecord {
 
 struct Active {
     id: String,
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<crate::engine::image::JobCancellation>,
     /// FFmpeg Job Object handle when a child is running (Phase 4/5).
     handle: Arc<Mutex<Option<JobHandle>>>,
 }
@@ -150,7 +150,7 @@ impl JobManager {
         rt.spawn(async move {
             while let Some(req) = rx.recv().await {
                 let id = next_job_id();
-                let cancel = Arc::new(AtomicBool::new(false));
+                let cancel = Arc::new(crate::engine::image::JobCancellation::new());
                 let handle = Arc::new(Mutex::new(None));
 
                 if let Ok(mut s) = worker_state.lock() {
@@ -208,15 +208,30 @@ impl JobManager {
     }
 
     pub fn cancel(&self, id: &str) {
-        if let Ok(mut s) = self.state.lock() {
-            if let Some(a) = s.active.as_ref().filter(|a| a.id == id) {
-                a.cancel.store(true, Ordering::Relaxed);
-                if let Ok(h) = a.handle.lock()
-                    && let Some(job) = h.as_ref()
-                {
-                    job.terminate();
-                }
-            }
+        let active = self.state.lock().ok().and_then(|s| {
+            s.active
+                .as_ref()
+                .filter(|a| a.id == id)
+                .map(|a| (a.cancel.clone(), a.handle.clone()))
+        });
+        let Some((cancel, handle)) = active else {
+            return;
+        };
+
+        // The image engine serializes this request with its final `.part` →
+        // output rename. If the job already committed successfully, cancel is
+        // no longer accepted and the Done card is allowed to appear.
+        if !cancel.cancel() {
+            return;
+        }
+        if let Ok(h) = handle.lock()
+            && let Some(job) = h.as_ref()
+        {
+            job.terminate();
+        }
+        if let Ok(mut s) = self.state.lock()
+            && s.active.as_ref().is_some_and(|a| a.id == id)
+        {
             s.current_card = None;
         }
         let _ = self.app.emit("ui://hide", ());
@@ -274,7 +289,7 @@ impl JobManager {
 pub fn run_image_batch_sync(
     action: ActionId,
     sources: &[PathBuf],
-    cancel: &AtomicBool,
+    cancel: &crate::engine::image::JobCancellation,
     mut on_progress: impl FnMut(u8, usize),
 ) -> Result<(Vec<PathBuf>, u64, u64), EngineError> {
     let outputs = crate::catalog::output_plan(action, sources).map_err(|e| {
@@ -290,7 +305,7 @@ pub fn run_image_batch_sync(
     let mut new_total = 0u64;
 
     for (i, (src, dst)) in sources.iter().zip(outputs.iter()).enumerate() {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.is_cancelled() {
             return Err(crate::engine::cancelled_error(src));
         }
         let old = std::fs::metadata(src).map(|m| m.len()).unwrap_or(0);
@@ -304,6 +319,15 @@ pub fn run_image_batch_sync(
         })?;
         new_total += new_size;
         on_progress(scale_percent(i, n, 100), i);
+    }
+
+    if !cancel.finish() {
+        return Err(crate::engine::cancelled_error(
+            sources
+                .first()
+                .map(PathBuf::as_path)
+                .unwrap_or_else(|| Path::new("file")),
+        ));
     }
 
     Ok((outputs, old_total, new_total))
@@ -343,17 +367,27 @@ async fn execute_image_job(
     action: ActionId,
     sources: Vec<PathBuf>,
     id: String,
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<crate::engine::image::JobCancellation>,
     state: Arc<Mutex<ManagerState>>,
 ) {
     if matches!(action, ActionId::More) {
         eprintln!("chalk: More panel is Phase 6 — drop ignored");
+        cancel.finish();
         return;
     }
 
     let outputs = match crate::catalog::output_plan(action, &sources) {
         Ok(v) => v,
         Err(e) => {
+            if !cancel.finish() {
+                if let Ok(mut s) = state.lock() {
+                    s.current_card = None;
+                }
+                let _ = app.emit("ui://hide", ());
+                crate::card_window::hide_card(app);
+                post_puck_state(puck, PuckState::Idle);
+                return;
+            }
             eprintln!("chalk: output_plan failed: {e}");
             let first_name = sources.first().map(|p| display_name(p)).unwrap_or_default();
             let payload = ErrorPayload {
@@ -425,7 +459,7 @@ async fn execute_image_job(
         let mut new_total = 0u64;
 
         for (i, (src, dst)) in srcs.iter().zip(dsts.iter()).enumerate() {
-            if c.load(Ordering::Relaxed) {
+            if c.is_cancelled() {
                 return Err(crate::engine::cancelled_error(src));
             }
 
@@ -459,7 +493,7 @@ async fn execute_image_job(
     })
     .await;
 
-    if cancel.load(Ordering::Relaxed) {
+    if !cancel.finish() {
         if let Ok(mut s) = state.lock() {
             s.current_card = None;
         }
@@ -529,7 +563,7 @@ async fn execute_image_job(
         }
         Ok(Err(e)) => {
             // Cancelled mid-flight surfaces as EngineError from the engine.
-            if cancel.load(Ordering::Relaxed)
+            if cancel.is_cancelled()
                 || e.technical.contains("cancelled")
                 || e.title.contains("Stopped")
             {
@@ -639,7 +673,6 @@ mod tests {
     use super::*;
     use image::{ImageBuffer, Rgba};
     use std::fs;
-    use std::sync::atomic::AtomicBool;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -793,7 +826,7 @@ mod tests {
             before.len()
         );
 
-        let cancel = AtomicBool::new(false);
+        let cancel = crate::engine::image::JobCancellation::new();
         let (outputs, _old, new_size) = run_image_batch_sync(
             ActionId::ImageFit100Kb,
             std::slice::from_ref(&src),
@@ -817,10 +850,11 @@ mod tests {
         );
         assert!(!part_path_for(out).exists(), ".part must be gone");
 
+        let cancel2 = crate::engine::image::JobCancellation::new();
         let (outputs2, _, new_size2) = run_image_batch_sync(
             ActionId::ImageFit100Kb,
             std::slice::from_ref(&src),
-            &cancel,
+            &cancel2,
             |_, _| {},
         )
         .unwrap();
@@ -846,7 +880,7 @@ mod tests {
         fs::write(&src, &bytes).unwrap();
         let before = fs::read(&src).unwrap();
 
-        let cancel = AtomicBool::new(false);
+        let cancel = crate::engine::image::JobCancellation::new();
         let err = run_image_batch_sync(
             ActionId::ImageJpg,
             std::slice::from_ref(&src),
@@ -881,7 +915,8 @@ mod tests {
         write_noisy_png(&src, 800, 600);
         let before = fs::read(&src).unwrap();
 
-        let cancel = AtomicBool::new(true);
+        let cancel = crate::engine::image::JobCancellation::new();
+        assert!(cancel.cancel());
         let err = run_image_batch_sync(
             ActionId::ImageFit100Kb,
             std::slice::from_ref(&src),

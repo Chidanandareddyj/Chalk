@@ -7,6 +7,7 @@ use image::{DynamicImage, ImageEncoder, ImageFormat, RgbImage};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +15,109 @@ pub enum ImageOutputFormat {
     Jpg,
     Webp,
     Png,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobPhase {
+    Running,
+    Cancelled,
+    Completed,
+}
+
+struct JobControlState {
+    phase: JobPhase,
+    committed_outputs: Vec<PathBuf>,
+}
+
+/// Coordinates cancellation with atomic output commits. The fast atomic flag is
+/// polled during image work; the mutex makes the final rename and cancellation
+/// request mutually exclusive.
+pub struct JobCancellation {
+    cancelled: AtomicBool,
+    state: Mutex<JobControlState>,
+}
+
+impl JobCancellation {
+    pub fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            state: Mutex::new(JobControlState {
+                phase: JobPhase::Running,
+                committed_outputs: Vec::new(),
+            }),
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// Returns true only when cancellation wins against final job completion.
+    /// Any outputs already committed by this job are removed before returning.
+    pub fn cancel(&self) -> bool {
+        let committed_outputs = {
+            let Ok(mut state) = self.state.lock() else {
+                return false;
+            };
+            if state.phase != JobPhase::Running {
+                return false;
+            }
+            state.phase = JobPhase::Cancelled;
+            self.cancelled.store(true, Ordering::Relaxed);
+            state.committed_outputs.clone()
+        };
+
+        for output in committed_outputs {
+            if let Err(error) = fs::remove_file(&output)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                log_technical_error("image::cancel_cleanup", &error.to_string());
+            }
+        }
+        true
+    }
+
+    /// Marks a finished success or error as terminal. If cancellation already
+    /// won, returns false so the manager can keep the card hidden.
+    pub fn finish(&self) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        match state.phase {
+            JobPhase::Running => {
+                state.phase = JobPhase::Completed;
+                true
+            }
+            JobPhase::Completed => true,
+            JobPhase::Cancelled => false,
+        }
+    }
+
+    fn commit_part_file(&self, part: &Path, dst: &Path) -> Result<u64, String> {
+        let mut state = self.state.lock().map_err(|e| e.to_string())?;
+        if state.phase != JobPhase::Running {
+            return Err("image job was cancelled or already completed".into());
+        }
+
+        move_part_no_replace(part, dst)?;
+        let size = match fs::metadata(dst) {
+            Ok(metadata) => metadata.len(),
+            Err(error) => {
+                if let Err(cleanup_error) = fs::remove_file(dst) {
+                    log_technical_error("image::metadata_cleanup", &cleanup_error.to_string());
+                }
+                return Err(error.to_string());
+            }
+        };
+        state.committed_outputs.push(dst.to_path_buf());
+        Ok(size)
+    }
+}
+
+impl Default for JobCancellation {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Decode an image file. Truncated / corrupt inputs become plain-English errors.
@@ -47,7 +151,7 @@ pub fn convert(
     src: &Path,
     format: ImageOutputFormat,
     out_path: &Path,
-    cancel: &AtomicBool,
+    cancel: &JobCancellation,
 ) -> Result<u64, EngineError> {
     check_cancel(src, cancel)?;
     let img = decode(src)?;
@@ -60,7 +164,7 @@ pub fn fit_under<F>(
     src: &Path,
     target_bytes: u64,
     out_jpeg_path: &Path,
-    cancel: &AtomicBool,
+    cancel: &JobCancellation,
     mut on_progress: F,
 ) -> Result<u64, EngineError>
 where
@@ -170,7 +274,7 @@ where
 }
 
 /// Re-encode keeping jpg/jpeg/webp/png (else jpg). Must be strictly smaller than the source.
-pub fn compress(src: &Path, out_path: &Path, cancel: &AtomicBool) -> Result<u64, EngineError> {
+pub fn compress(src: &Path, out_path: &Path, cancel: &JobCancellation) -> Result<u64, EngineError> {
     let name = display_name(src);
     check_cancel(src, cancel)?;
     let src_size = fs::metadata(src).map(|m| m.len()).map_err(|e| {
@@ -216,7 +320,11 @@ pub fn compress(src: &Path, out_path: &Path, cancel: &AtomicBool) -> Result<u64,
 }
 
 /// Single-page PDF at full pixel size (1px = 1pt, 72 DPI), written atomically.
-pub fn to_pdf(src: &Path, out_pdf_path: &Path, cancel: &AtomicBool) -> Result<u64, EngineError> {
+pub fn to_pdf(
+    src: &Path,
+    out_pdf_path: &Path,
+    cancel: &JobCancellation,
+) -> Result<u64, EngineError> {
     check_cancel(src, cancel)?;
     let img = decode(src)?;
     check_cancel(src, cancel)?;
@@ -243,7 +351,7 @@ pub fn run_image_action<F>(
     action: ActionId,
     src: &Path,
     dst: &Path,
-    cancel: &AtomicBool,
+    cancel: &JobCancellation,
     mut on_progress: F,
 ) -> Result<u64, EngineError>
 where
@@ -291,8 +399,8 @@ fn jpeg_quality_default() -> u8 {
     90
 }
 
-fn check_cancel(src: &Path, cancel: &AtomicBool) -> Result<(), EngineError> {
-    if cancel.load(Ordering::Relaxed) {
+fn check_cancel(src: &Path, cancel: &JobCancellation) -> Result<(), EngineError> {
+    if cancel.is_cancelled() {
         Err(cancelled_error(src))
     } else {
         Ok(())
@@ -348,7 +456,7 @@ fn write_image_atomic(
     format: ImageOutputFormat,
     out_path: &Path,
     jpeg_quality: u8,
-    cancel: &AtomicBool,
+    cancel: &JobCancellation,
 ) -> Result<u64, EngineError> {
     let part = part_path_for(out_path);
     let _ = fs::remove_file(&part);
@@ -369,7 +477,18 @@ fn write_bytes_atomic(
     part: &Path,
     dst: &Path,
     bytes: &[u8],
-    cancel: &AtomicBool,
+    cancel: &JobCancellation,
+) -> Result<u64, EngineError> {
+    write_bytes_atomic_with_hook(src, part, dst, bytes, cancel, || {})
+}
+
+fn write_bytes_atomic_with_hook(
+    src: &Path,
+    part: &Path,
+    dst: &Path,
+    bytes: &[u8],
+    cancel: &JobCancellation,
+    before_commit: impl FnOnce(),
 ) -> Result<u64, EngineError> {
     if let Err(e) = check_cancel(src, cancel) {
         cleanup_part(part);
@@ -403,24 +522,47 @@ fn write_bytes_atomic(
         return Err(e);
     }
 
-    if let Err(e) = fs::rename(part, dst) {
-        cleanup_part(part);
-        log_technical_error("image::rename", &e.to_string());
-        return Err(EngineError::new(
-            format!("Couldn't write {}", display_name(dst)),
-            "Something went wrong while saving the new file. Nothing was made.",
-            e.to_string(),
-        ));
-    }
+    // This hook keeps the finalization boundary deterministic in the race test.
+    // Production passes a no-op; cancellation and rename are synchronized by
+    // JobCancellation::commit_part_file below.
+    before_commit();
 
-    fs::metadata(dst).map(|m| m.len()).map_err(|e| {
-        log_technical_error("image::metadata", &e.to_string());
+    cancel.commit_part_file(part, dst).map_err(|e| {
+        cleanup_part(part);
+        if cancel.is_cancelled() {
+            return cancelled_error(src);
+        }
+        log_technical_error("image::rename", &e);
         EngineError::new(
             format!("Couldn't write {}", display_name(dst)),
             "Something went wrong while saving the new file. Nothing was made.",
-            e.to_string(),
+            e,
         )
     })
+}
+
+/// Move the completed part file into place without replacing an existing
+/// destination. This also makes cancellation cleanup safe when another process
+/// creates the planned output name while the image is being encoded.
+#[cfg(windows)]
+fn move_part_no_replace(part: &Path, dst: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::MoveFileW;
+    use windows::core::PCWSTR;
+
+    let part_wide: Vec<u16> = part.as_os_str().encode_wide().chain(Some(0)).collect();
+    let dst_wide: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe { MoveFileW(PCWSTR(part_wide.as_ptr()), PCWSTR(dst_wide.as_ptr())) }
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+fn move_part_no_replace(part: &Path, dst: &Path) -> Result<(), String> {
+    // Hard-link creation is atomic and fails if `dst` already exists. The
+    // product targets Windows; this branch preserves equivalent test behavior
+    // on filesystems that support hard links.
+    fs::hard_link(part, dst).map_err(|e| e.to_string())?;
+    fs::remove_file(part).map_err(|e| e.to_string())
 }
 
 fn encode_image_bytes(
@@ -577,7 +719,6 @@ fn build_single_image_pdf(width: u32, height: u32, jpeg: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use image::{ImageBuffer, Rgba};
-    use std::sync::atomic::AtomicBool;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -618,7 +759,7 @@ mod tests {
         );
 
         let dst = dir.join("photo-100kb.jpg");
-        let cancel = AtomicBool::new(false);
+        let cancel = JobCancellation::new();
         let size = fit_under(&src, 102_400, &dst, &cancel, |_| {}).unwrap();
 
         assert!(size <= 102_400, "output {size} exceeds 100 KB");
@@ -649,7 +790,7 @@ mod tests {
         let before = fs::read(&src).unwrap();
 
         let dst = dir.join("broken.jpg");
-        let cancel = AtomicBool::new(false);
+        let cancel = JobCancellation::new();
         let err = convert(&src, ImageOutputFormat::Jpg, &dst, &cancel).unwrap_err();
 
         assert!(err.title.contains("Couldn't read"), "title={}", err.title);
@@ -677,7 +818,7 @@ mod tests {
         let before = fs::read(&src).unwrap();
 
         let dst = dir.join("tiny-compress.jpg");
-        let cancel = AtomicBool::new(false);
+        let cancel = JobCancellation::new();
         let err = compress(&src, &dst, &cancel).unwrap_err();
 
         assert!(
@@ -701,7 +842,7 @@ mod tests {
         let before = fs::read(&src).unwrap();
 
         let dst = dir.join("shot.pdf");
-        let cancel = AtomicBool::new(false);
+        let cancel = JobCancellation::new();
         let size = to_pdf(&src, &dst, &cancel).unwrap();
         assert!(size > 0);
         let pdf = fs::read(&dst).unwrap();
@@ -719,7 +860,8 @@ mod tests {
         write_noisy_png(&src, 800, 600);
         let before = fs::read(&src).unwrap();
         let dst = dir.join("photo-100kb.jpg");
-        let cancel = AtomicBool::new(true);
+        let cancel = JobCancellation::new();
+        assert!(cancel.cancel());
         let err = fit_under(&src, 102_400, &dst, &cancel, |_| {}).unwrap_err();
         assert!(
             err.title.contains("Stopped")
@@ -729,6 +871,60 @@ mod tests {
         assert!(!dst.exists());
         assert!(!part_path_for(&dst).exists());
         assert_eq!(fs::read(&src).unwrap(), before);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cancel_between_final_check_and_commit_leaves_no_output_or_part() {
+        let dir = temp_dir("cancel-finalize");
+        let src = dir.join("photo.png");
+        let original = b"original source bytes";
+        fs::write(&src, original).unwrap();
+        let dst = dir.join("photo-out.jpg");
+        let part = part_path_for(&dst);
+        let cancel = JobCancellation::new();
+
+        let err =
+            write_bytes_atomic_with_hook(&src, &part, &dst, b"new output bytes", &cancel, || {
+                // This runs after the last fast cancellation check and just
+                // before the synchronized final rename.
+                assert!(cancel.cancel(), "cancellation should win before commit");
+            })
+            .unwrap_err();
+
+        assert!(err.title.contains("Stopped"), "title={}", err.title);
+        assert!(!dst.exists(), "cancelled output must not be committed");
+        assert!(!part.exists(), ".part must be cleaned after cancellation");
+        assert_eq!(
+            fs::read(&src).unwrap(),
+            original,
+            "source must be unchanged"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cancel_cleanup_never_removes_a_preexisting_destination() {
+        let dir = temp_dir("cancel-existing");
+        let src = dir.join("photo.png");
+        fs::write(&src, b"original source bytes").unwrap();
+        let dst = dir.join("photo-out.jpg");
+        let preexisting = b"user-owned destination";
+        fs::write(&dst, preexisting).unwrap();
+        let part = part_path_for(&dst);
+        let cancel = JobCancellation::new();
+
+        let err = write_bytes_atomic(&src, &part, &dst, b"new output bytes", &cancel).unwrap_err();
+        assert!(err.title.contains("Couldn't write"), "title={}", err.title);
+        assert!(!part.exists(), ".part must be cleaned after rename failure");
+        assert_eq!(fs::read(&dst).unwrap(), preexisting);
+
+        assert!(cancel.cancel());
+        assert_eq!(
+            fs::read(&dst).unwrap(),
+            preexisting,
+            "cancel must not remove a destination this job never committed"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 }
