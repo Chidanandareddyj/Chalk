@@ -31,3 +31,6 @@ cargo test --target x86_64-pc-windows-gnu --lib --no-run 2>&1 | tail -1
 EXE=$(ls -t target/x86_64-pc-windows-gnu/debug/build/chalk/*/out/chalk_lib-*.exe target/x86_64-pc-windows-gnu/debug/deps/chalk_lib-*.exe 2>/dev/null | head -1 || true)
 cp -n target/x86_64-pc-windows-gnu/debug/WebView2Loader.dll "$(dirname "$EXE")/" 2>/dev/null || true
 wine "$EXE" --test-threads=1 "$@" 2>&1 | grep -vE ' ok$'
+# The Phase 2 screenshot test rewrites screenshots/phase-2-wheel.png; Wine
+# can't capture layered windows, so keep the Windows capture in git.
+git -C .. checkout -- screenshots/phase-2-wheel.png 2>/dev/null || true
