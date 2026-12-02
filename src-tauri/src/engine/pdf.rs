@@ -5,10 +5,14 @@
 //! (`Windows.Data.Pdf`, Windows 10+), so nothing extra is bundled.
 
 use super::commit::{JobCancellation, write_new_file};
+use super::ocr::OcrLine;
 use super::{EngineError, cancelled_error, display_name, log_technical_error};
 use crate::job::names::{output_path, unique};
-use lopdf::{Dictionary, Document, Object, ObjectId};
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// One new file: path and size in bytes.
@@ -121,6 +125,281 @@ pub fn extract_text(src: &Path, ctl: &JobCancellation) -> Result<String, EngineE
 pub fn write_text(src: &Path, dst: &Path, ctl: &JobCancellation) -> Result<u64, EngineError> {
     let text = extract_text(src, ctl)?;
     write_new_file(src, dst, text.as_bytes(), ctl)
+}
+
+/// OCR an image and write a searchable PDF with the original pixels visible.
+/// The OCR text is invisible, Unicode-mapped, and positioned over its line.
+pub fn write_searchable(src: &Path, dst: &Path, ctl: &JobCancellation) -> Result<u64, EngineError> {
+    let recognized = super::ocr::recognize(src, ctl)?;
+    if ctl.is_cancelled() {
+        return Err(cancelled_error(src));
+    }
+    if recognized.lines.is_empty() {
+        return Err(searchable_pdf_failed(
+            src,
+            "OCR returned no positioned text",
+        ));
+    }
+    let bytes = searchable_pdf_bytes(src, &recognized.lines)?;
+    write_new_file(src, dst, &bytes, ctl)
+}
+
+fn searchable_pdf_bytes(src: &Path, lines: &[OcrLine]) -> Result<Vec<u8>, EngineError> {
+    let image = image::open(src).map_err(|error| {
+        log_technical_error("pdf::searchable_image", &error.to_string());
+        EngineError::new(
+            format!("Couldn't make a PDF from {}.", display_name(src)),
+            "Windows couldn't read the image. Nothing was made.",
+            error.to_string(),
+        )
+    })?;
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    if width == 0 || height == 0 {
+        return Err(searchable_pdf_failed(src, "image has no pixels"));
+    }
+
+    let mut rgb = Vec::with_capacity(rgba.as_raw().len() / 4 * 3);
+    let mut alpha = Vec::with_capacity(rgba.as_raw().len() / 4);
+    let mut has_alpha = false;
+    for pixel in rgba.pixels() {
+        rgb.extend_from_slice(&pixel.0[..3]);
+        alpha.push(pixel.0[3]);
+        has_alpha |= pixel.0[3] != 255;
+    }
+    let image_data = deflate(&rgb).map_err(|error| searchable_pdf_failed(src, error))?;
+    let image_dict = dictionary! {
+        "Type" => "XObject",
+        "Subtype" => "Image",
+        "Width" => width as i64,
+        "Height" => height as i64,
+        "ColorSpace" => "DeviceRGB",
+        "BitsPerComponent" => 8,
+        "Filter" => "FlateDecode",
+    };
+    let alpha_data = if has_alpha {
+        deflate(&alpha).map_err(|error| searchable_pdf_failed(src, error))?
+    } else {
+        Vec::new()
+    };
+    searchable_pdf_with_image(
+        src,
+        lines,
+        SearchableImage {
+            width,
+            height,
+            image_dict,
+            image_data,
+            alpha_data,
+        },
+    )
+}
+
+struct SearchableImage {
+    width: u32,
+    height: u32,
+    image_dict: Dictionary,
+    image_data: Vec<u8>,
+    alpha_data: Vec<u8>,
+}
+
+fn searchable_pdf_with_image(
+    src: &Path,
+    lines: &[OcrLine],
+    image: SearchableImage,
+) -> Result<Vec<u8>, EngineError> {
+    let SearchableImage {
+        width,
+        height,
+        mut image_dict,
+        image_data,
+        alpha_data,
+    } = image;
+    let mut document = Document::with_version("1.7");
+    let scale = 72.0 / 96.0;
+    let page_width = width as f32 * scale;
+    let page_height = height as f32 * scale;
+    let (font_chars, line_content) = searchable_text(lines, page_width, page_height, scale)
+        .map_err(|error| searchable_pdf_failed(src, error))?;
+
+    if !alpha_data.is_empty() {
+        let alpha_id = document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => width as i64,
+                "Height" => height as i64,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+                "Filter" => "FlateDecode",
+            },
+            alpha_data,
+        ));
+        image_dict.set("SMask", Object::Reference(alpha_id));
+    }
+    let image_id = document.add_object(Stream::new(image_dict, image_data));
+    let mut font_resources = Dictionary::new();
+    for (index, chars) in font_chars.iter().enumerate() {
+        let cmap_id = document.add_object(Stream::new(dictionary! {}, unicode_cmap(chars)));
+        let font_id = document.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+            "Encoding" => "WinAnsiEncoding",
+            "FirstChar" => 1,
+            "LastChar" => 255,
+            "Widths" => vec![Object::Integer(500); 255],
+            "ToUnicode" => cmap_id,
+        });
+        font_resources.set(format!("F{index}"), Object::Reference(font_id));
+    }
+    let resources_id = document.add_object(dictionary! {
+        "XObject" => dictionary! { "Im0" => image_id },
+        "Font" => font_resources,
+    });
+
+    let mut content =
+        format!("q\n{page_width:.4} 0 0 {page_height:.4} 0 0 cm\n/Im0 Do\nQ\n").into_bytes();
+    content.extend_from_slice(&line_content);
+    let content_id = document.add_object(Stream::new(dictionary! {}, content));
+    let pages_id = document.new_object_id();
+    let page_id = document.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "Resources" => resources_id,
+        "MediaBox" => vec![0.into(), 0.into(), page_width.into(), page_height.into()],
+        "Contents" => content_id,
+    });
+    document.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => 1,
+        }),
+    );
+    let catalog_id = document.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    document.trailer.set("Root", catalog_id);
+    document.compress();
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).map_err(|error| {
+        log_technical_error("pdf::searchable_save", &error.to_string());
+        searchable_pdf_failed(src, error.to_string())
+    })?;
+    Ok(bytes)
+}
+
+fn searchable_text(
+    lines: &[OcrLine],
+    page_width: f32,
+    page_height: f32,
+    scale: f32,
+) -> Result<(Vec<Vec<char>>, Vec<u8>), String> {
+    let mut mappings = BTreeMap::<char, (usize, u8)>::new();
+    let mut subsets = Vec::<Vec<char>>::new();
+    for character in lines.iter().flat_map(|line| line.text.chars()) {
+        if mappings.contains_key(&character) {
+            continue;
+        }
+        let subset = if subsets.last().is_some_and(|chars| chars.len() < 255) {
+            subsets.len() - 1
+        } else {
+            subsets.push(Vec::with_capacity(255));
+            subsets.len() - 1
+        };
+        let chars = &mut subsets[subset];
+        let code = chars.len() as u8 + 1;
+        chars.push(character);
+        mappings.insert(character, (subset, code));
+    }
+
+    let mut content = Vec::new();
+    for line in lines {
+        if line.text.trim().is_empty() || line.width <= 0.0 || line.height <= 0.0 {
+            continue;
+        }
+        let x = line.x.max(0.0) * scale;
+        let y = page_height - (line.y + line.height).min(page_height / scale) * scale;
+        let font_size = (line.height * scale).max(1.0);
+        let target_width = line.width.min(page_width / scale) * scale;
+        let estimated_width = line.text.chars().count() as f32 * font_size * 0.5;
+        let horizontal_scale = if estimated_width > 0.0 {
+            (target_width / estimated_width * 100.0).clamp(1.0, 10_000.0)
+        } else {
+            100.0
+        };
+        content.extend_from_slice(
+            format!("BT\n3 Tr\n{horizontal_scale:.3} Tz\n1 0 0 1 {x:.3} {y:.3} Tm\n").as_bytes(),
+        );
+        let mut current_subset = None;
+        let mut encoded = Vec::with_capacity(line.text.len());
+        for character in line.text.chars() {
+            let (subset, code) = mappings[&character];
+            if current_subset != Some(subset) {
+                if let Some(active) = current_subset {
+                    append_text_run(&mut content, active, font_size, &encoded);
+                }
+                encoded.clear();
+                current_subset = Some(subset);
+            }
+            encoded.push(code);
+        }
+        if let Some(subset) = current_subset {
+            append_text_run(&mut content, subset, font_size, &encoded);
+        }
+        content.extend_from_slice(b"ET\n");
+    }
+    Ok((subsets, content))
+}
+
+fn append_text_run(content: &mut Vec<u8>, subset: usize, font_size: f32, encoded: &[u8]) {
+    let mut hex = String::with_capacity(encoded.len() * 2 + 8);
+    for byte in encoded {
+        hex.push_str(&format!("{byte:02X}"));
+    }
+    content.extend_from_slice(format!("/F{subset} {font_size:.3} Tf\n<{hex}> Tj\n").as_bytes());
+}
+
+fn unicode_cmap(chars: &[char]) -> Vec<u8> {
+    let mut cmap = String::from(
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Chalk-UTF16 def\n/CMapType 2 def\n1 begincodespacerange\n<01> <FF>\nendcodespacerange\n",
+    );
+    for (chunk_index, chunk) in chars.chunks(100).enumerate() {
+        cmap.push_str(&format!("{} beginbfchar\n", chunk.len()));
+        for (index, character) in chunk.iter().enumerate() {
+            let code = chunk_index * 100 + index + 1;
+            let mut utf16 = String::new();
+            let mut units = [0u16; 2];
+            for unit in character.encode_utf16(&mut units).iter() {
+                utf16.push_str(&format!("{unit:04X}"));
+            }
+            cmap.push_str(&format!("<{code:02X}> <{utf16}>\n"));
+        }
+        cmap.push_str("endbfchar\n");
+    }
+    cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+    cmap.into_bytes()
+}
+
+fn deflate(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(bytes)
+        .map_err(|error| error.to_string())?;
+    encoder.finish().map_err(|error| error.to_string())
+}
+
+fn searchable_pdf_failed(src: &Path, detail: impl Into<String>) -> EngineError {
+    let detail = detail.into();
+    log_technical_error("pdf::searchable", &detail);
+    EngineError::new(
+        format!("Couldn't make a searchable PDF from {}.", display_name(src)),
+        "Windows couldn't build the PDF. Nothing was made.",
+        detail,
+    )
 }
 
 /// Copy inherited page attributes onto the page so it survives being moved
@@ -604,6 +883,65 @@ pub(crate) mod tests {
         assert!(text.contains("Hello resume"), "{text}");
         assert!(text.contains("Second page"), "{text}");
         assert_eq!(fs::read(&src).unwrap(), before);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn searchable_pdf_keeps_the_image_and_invisible_unicode_text_layer() {
+        let dir = temp_dir("searchable");
+        let src = dir.join("sample.png");
+        let dst = dir.join("sample-searchable.pdf");
+        let mut image = image::RgbaImage::new(4, 2);
+        image.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        image.put_pixel(1, 0, image::Rgba([0, 255, 0, 128]));
+        image.save(&src).unwrap();
+        let original = fs::read(&src).unwrap();
+        let lines = [OcrLine {
+            text: "Résumé".into(),
+            x: 0.0,
+            y: 0.0,
+            width: 4.0,
+            height: 1.0,
+        }];
+
+        let bytes = searchable_pdf_bytes(&src, &lines).unwrap();
+        fs::write(&dst, bytes).unwrap();
+        let doc = Document::load(&dst).unwrap();
+        assert_eq!(doc.get_pages().len(), 1);
+        let page_id = doc.get_pages()[&1];
+        let page = doc.get_dictionary(page_id).unwrap();
+        let resources_id = page.get(b"Resources").unwrap().as_reference().unwrap();
+        let resources = doc.get_dictionary(resources_id).unwrap();
+        let fonts = resources.get(b"Font").unwrap().as_dict().unwrap();
+        let font_id = fonts.get(b"F0").unwrap().as_reference().unwrap();
+        let font = doc.get_dictionary(font_id).unwrap();
+        let cmap_id = font.get(b"ToUnicode").unwrap().as_reference().unwrap();
+        let cmap = doc
+            .get_object(cmap_id)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .decompressed_content()
+            .unwrap();
+        let cmap = String::from_utf8(cmap).unwrap();
+        assert!(cmap.contains("<01> <0052>"));
+        assert!(cmap.contains("<02> <00E9>"));
+        let image_id = resources
+            .get(b"XObject")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"Im0")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let image = doc.get_object(image_id).unwrap().as_stream().unwrap();
+        assert!(image.dict.has(b"SMask"));
+        let page_content = doc.get_page_content(page_id);
+        let page_content = String::from_utf8(page_content).unwrap();
+        assert!(page_content.contains("3 Tr"));
+        assert!(page_content.contains("<010203040502>"));
+        assert_eq!(fs::read(&src).unwrap(), original);
         fs::remove_dir_all(&dir).unwrap();
     }
 
