@@ -1,123 +1,24 @@
 //! In-process image convert / compress / fit-under / PDF. SPEC.md §9.3.
 
+pub use super::commit::JobCancellation;
+use super::commit::fresh_part_path;
+#[cfg(test)]
+use super::commit::part_path_for;
 use super::{EngineError, cancelled_error, display_name, log_technical_error};
 use crate::catalog::ActionId;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageEncoder, ImageFormat, RgbImage};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageOutputFormat {
     Jpg,
     Webp,
     Png,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum JobPhase {
-    Running,
-    Cancelled,
-    Completed,
-}
-
-struct JobControlState {
-    phase: JobPhase,
-    committed_outputs: Vec<PathBuf>,
-}
-
-/// Coordinates cancellation with atomic output commits. The fast atomic flag is
-/// polled during image work; the mutex makes the final rename and cancellation
-/// request mutually exclusive.
-pub struct JobCancellation {
-    cancelled: AtomicBool,
-    state: Mutex<JobControlState>,
-}
-
-impl JobCancellation {
-    pub fn new() -> Self {
-        Self {
-            cancelled: AtomicBool::new(false),
-            state: Mutex::new(JobControlState {
-                phase: JobPhase::Running,
-                committed_outputs: Vec::new(),
-            }),
-        }
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
-    }
-
-    /// Returns true only when cancellation wins against final job completion.
-    /// Any outputs already committed by this job are removed before returning.
-    pub fn cancel(&self) -> bool {
-        let committed_outputs = {
-            let Ok(mut state) = self.state.lock() else {
-                return false;
-            };
-            if state.phase != JobPhase::Running {
-                return false;
-            }
-            state.phase = JobPhase::Cancelled;
-            self.cancelled.store(true, Ordering::Relaxed);
-            state.committed_outputs.clone()
-        };
-
-        for output in committed_outputs {
-            if let Err(error) = fs::remove_file(&output)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                log_technical_error("image::cancel_cleanup", &error.to_string());
-            }
-        }
-        true
-    }
-
-    /// Marks a finished success or error as terminal. If cancellation already
-    /// won, returns false so the manager can keep the card hidden.
-    pub fn finish(&self) -> bool {
-        let Ok(mut state) = self.state.lock() else {
-            return false;
-        };
-        match state.phase {
-            JobPhase::Running => {
-                state.phase = JobPhase::Completed;
-                true
-            }
-            JobPhase::Completed => true,
-            JobPhase::Cancelled => false,
-        }
-    }
-
-    fn commit_part_file(&self, part: &Path, dst: &Path) -> Result<u64, String> {
-        let mut state = self.state.lock().map_err(|e| e.to_string())?;
-        if state.phase != JobPhase::Running {
-            return Err("image job was cancelled or already completed".into());
-        }
-
-        move_part_no_replace(part, dst)?;
-        let size = match fs::metadata(dst) {
-            Ok(metadata) => metadata.len(),
-            Err(error) => {
-                if let Err(cleanup_error) = fs::remove_file(dst) {
-                    log_technical_error("image::metadata_cleanup", &cleanup_error.to_string());
-                }
-                return Err(error.to_string());
-            }
-        };
-        state.committed_outputs.push(dst.to_path_buf());
-        Ok(size)
-    }
-}
-
-impl Default for JobCancellation {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 /// Decode an image file. Truncated / corrupt inputs become plain-English errors.
@@ -179,8 +80,7 @@ where
     check_cancel(src, cancel)?;
 
     let mut working = flatten_to_rgb8(&img);
-    let part = part_path_for(out_jpeg_path);
-    let _ = fs::remove_file(&part);
+    let part = fresh_part_path(out_jpeg_path);
 
     let mut scale_round: u32 = 0;
     loop {
@@ -290,8 +190,7 @@ pub fn compress(src: &Path, out_path: &Path, cancel: &JobCancellation) -> Result
     check_cancel(src, cancel)?;
 
     let format = compress_format(src);
-    let part = part_path_for(out_path);
-    let _ = fs::remove_file(&part);
+    let part = fresh_part_path(out_path);
 
     let bytes = encode_image_bytes(&img, format, 75).map_err(|e| {
         cleanup_part(&part);
@@ -342,7 +241,7 @@ pub fn to_pdf(
 
     check_cancel(src, cancel)?;
     let pdf = build_single_image_pdf(w, h, &jpeg);
-    let part = part_path_for(out_pdf_path);
+    let part = fresh_part_path(out_pdf_path);
     write_bytes_atomic(src, &part, out_pdf_path, &pdf, cancel)
 }
 
@@ -407,16 +306,6 @@ fn check_cancel(src: &Path, cancel: &JobCancellation) -> Result<(), EngineError>
     }
 }
 
-fn part_path_for(dst: &Path) -> PathBuf {
-    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
-    let mut name = dst
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_else(|| std::ffi::OsString::from("out"));
-    name.push(".part");
-    parent.join(name)
-}
-
 fn cleanup_part(part: &Path) {
     let _ = fs::remove_file(part);
 }
@@ -458,8 +347,7 @@ fn write_image_atomic(
     jpeg_quality: u8,
     cancel: &JobCancellation,
 ) -> Result<u64, EngineError> {
-    let part = part_path_for(out_path);
-    let _ = fs::remove_file(&part);
+    let part = fresh_part_path(out_path);
     let bytes = encode_image_bytes(img, format, jpeg_quality).map_err(|e| {
         cleanup_part(&part);
         log_technical_error("image::encode", &e);
@@ -539,30 +427,6 @@ fn write_bytes_atomic_with_hook(
             e,
         )
     })
-}
-
-/// Move the completed part file into place without replacing an existing
-/// destination. This also makes cancellation cleanup safe when another process
-/// creates the planned output name while the image is being encoded.
-#[cfg(windows)]
-fn move_part_no_replace(part: &Path, dst: &Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Storage::FileSystem::MoveFileW;
-    use windows::core::PCWSTR;
-
-    let part_wide: Vec<u16> = part.as_os_str().encode_wide().chain(Some(0)).collect();
-    let dst_wide: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
-    unsafe { MoveFileW(PCWSTR(part_wide.as_ptr()), PCWSTR(dst_wide.as_ptr())) }
-        .map_err(|e| e.to_string())
-}
-
-#[cfg(not(windows))]
-fn move_part_no_replace(part: &Path, dst: &Path) -> Result<(), String> {
-    // Hard-link creation is atomic and fails if `dst` already exists. The
-    // product targets Windows; this branch preserves equivalent test behavior
-    // on filesystems that support hard links.
-    fs::hard_link(part, dst).map_err(|e| e.to_string())?;
-    fs::remove_file(part).map_err(|e| e.to_string())
 }
 
 fn encode_image_bytes(
@@ -861,7 +725,7 @@ mod tests {
         let before = fs::read(&src).unwrap();
         let dst = dir.join("photo-100kb.jpg");
         let cancel = JobCancellation::new();
-        assert!(cancel.cancel());
+        assert!(cancel.cancel().won());
         let err = fit_under(&src, 102_400, &dst, &cancel, |_| {}).unwrap_err();
         assert!(
             err.title.contains("Stopped")
@@ -888,7 +752,10 @@ mod tests {
             write_bytes_atomic_with_hook(&src, &part, &dst, b"new output bytes", &cancel, || {
                 // This runs after the last fast cancellation check and just
                 // before the synchronized final rename.
-                assert!(cancel.cancel(), "cancellation should win before commit");
+                assert!(
+                    cancel.cancel().won(),
+                    "cancellation should win before commit"
+                );
             })
             .unwrap_err();
 
@@ -919,7 +786,7 @@ mod tests {
         assert!(!part.exists(), ".part must be cleaned after rename failure");
         assert_eq!(fs::read(&dst).unwrap(), preexisting);
 
-        assert!(cancel.cancel());
+        assert!(cancel.cancel().won());
         assert_eq!(
             fs::read(&dst).unwrap(),
             preexisting,

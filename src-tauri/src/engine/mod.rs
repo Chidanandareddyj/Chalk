@@ -1,6 +1,7 @@
 //! Processing engines (image in-process, FFmpeg out of process).
 //! See SPEC.md §9.2, §9.3, Phase 3 & 4.
 
+pub mod commit;
 pub mod ffmpeg;
 pub mod image;
 
