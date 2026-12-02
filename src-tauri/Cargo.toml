@@ -54,6 +54,10 @@ windows = { version = "0.61", features = [
 lopdf = { version = "0.47", default-features = false }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
+# WebView2 PrintToPdf for Word -> PDF (types must match Tauri's webview2-com).
+webview2-com = "0.39"
+wv-core = { package = "windows-core", version = "0.62" }
+
 [dev-dependencies]
 png = "0.17"
 
