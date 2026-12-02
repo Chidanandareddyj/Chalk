@@ -42,8 +42,10 @@ impl std::fmt::Debug for JobParams {
 /// `1 MB` / `300 KB` for copy, from bytes (1 KB = 1024 bytes, as the tiles).
 pub fn size_label(bytes: u64) -> String {
     const MB: u64 = 1_048_576;
-    if bytes >= MB && bytes.is_multiple_of(MB / 10) {
-        let tenths = bytes / (MB / 10);
+    // Whole tenths of a MB only (1 MB, 1.5 MB); MB / 10 is not a whole
+    // number of bytes, so compare `bytes * 10` against MB.
+    if bytes >= MB && (bytes * 10).is_multiple_of(MB) {
+        let tenths = bytes * 10 / MB;
         if tenths.is_multiple_of(10) {
             format!("{} MB", tenths / 10)
         } else {
@@ -166,4 +168,20 @@ pub(crate) fn cancelled_error(path: &std::path::Path) -> EngineError {
         "You cancelled, so nothing was made.",
         "cancelled by AtomicBool",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{size_label, size_suffix};
+
+    #[test]
+    fn size_labels_use_whole_tenths_of_a_megabyte() {
+        assert_eq!(size_label(1_048_576), "1 MB");
+        assert_eq!(size_label(2 * 1_048_576), "2 MB");
+        assert_eq!(size_label(25 * 1_048_576), "25 MB");
+        assert_eq!(size_label(1_572_864), "1.5 MB");
+        assert_eq!(size_label(100 * 1024), "100 KB");
+        assert_eq!(size_suffix(300 * 1024), "-300kb");
+        assert_eq!(size_suffix(1_572_864), "-1.5mb");
+    }
 }
