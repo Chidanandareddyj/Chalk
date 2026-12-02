@@ -82,6 +82,7 @@ export function SettingsPanel() {
           >
             <span className={`corner-screen ${id}`} aria-hidden="true">
               <span className="corner-taskbar" />
+              <span className="corner-show-desktop" />
               <span className="corner-puck" />
               {settings.corner === id && <span className="corner-gap" />}
             </span>
