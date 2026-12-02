@@ -1009,4 +1009,86 @@ mod tests {
         );
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn more_formats_resize_and_custom_fit_decode_and_leave_original() {
+        let dir = temp_dir("more-formats");
+        let src = dir.join("photo.png");
+        write_noisy_png(&src, 640, 480);
+        let before = fs::read(&src).unwrap();
+        let none = super::super::JobParams::default();
+        for (action, name, magic) in [
+            (ActionId::ImageTiff, "photo.tiff", &b"II*\0"[..]),
+            (ActionId::ImageGif, "photo.gif", &b"GIF8"[..]),
+            (ActionId::ImageBmp, "photo.bmp", &b"BM"[..]),
+            (ActionId::ImageIco, "photo.ico", &[0u8, 0, 1, 0][..]),
+            (ActionId::ImageAvif, "photo.avif", &b""[..]),
+        ] {
+            let dst = dir.join(name);
+            let cancel = JobCancellation::new();
+            let n = run_image_action_with(action, &src, &dst, &none, &cancel, |_| {})
+                .unwrap_or_else(|e| panic!("{name}: {} / {}", e.title, e.technical));
+            let bytes = fs::read(&dst).unwrap();
+            assert_eq!(n, bytes.len() as u64, "{name} size");
+            assert!(bytes.starts_with(magic), "{name} header");
+            if action == ActionId::ImageAvif {
+                assert_eq!(&bytes[4..8], b"ftyp", "avif box");
+            } else {
+                let img = image::load_from_memory(&bytes).unwrap();
+                if action == ActionId::ImageIco {
+                    assert!(img.width() <= 256 && img.height() <= 256, "icon capped");
+                }
+            }
+            assert!(!part_path_for(&dst).exists(), "{name} .part gone");
+        }
+
+        let resize = super::super::JobParams {
+            width: Some(200),
+            height: Some(100),
+            ..Default::default()
+        };
+        let dst = dir.join("photo-200x100.png");
+        run_image_action_with(
+            ActionId::ImageResize,
+            &src,
+            &dst,
+            &resize,
+            &JobCancellation::new(),
+            |_| {},
+        )
+        .unwrap();
+        let img = image::open(&dst).unwrap();
+        assert_eq!((img.width(), img.height()), (200, 100));
+
+        let fit = super::super::JobParams {
+            target_bytes: Some(30 * 1024),
+            ..Default::default()
+        };
+        let dst = dir.join("photo-30kb.jpg");
+        let n = run_image_action_with(
+            ActionId::ImageFitCustom,
+            &src,
+            &dst,
+            &fit,
+            &JobCancellation::new(),
+            |_| {},
+        )
+        .unwrap();
+        assert!(n <= 30 * 1024, "custom fit {n}");
+        assert!(
+            run_image_action_with(
+                ActionId::ImageFitCustom,
+                &src,
+                &dir.join("x.jpg"),
+                &none,
+                &JobCancellation::new(),
+                |_| {}
+            )
+            .is_err(),
+            "custom fit needs a size"
+        );
+
+        assert_eq!(fs::read(&src).unwrap(), before, "original untouched");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
