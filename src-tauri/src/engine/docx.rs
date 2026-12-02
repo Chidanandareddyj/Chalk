@@ -366,8 +366,7 @@ fn read_numbering(zip: &mut zip::ZipArchive<File>) -> HashMap<String, HashMap<u8
             }
             Tok::End("w:num") => num_id = None,
             Tok::Empty("w:abstractNumId", attrs) | Tok::Start("w:abstractNumId", attrs) => {
-                if let (Some(num_id), Some(abstract_id)) =
-                    (num_id.as_ref(), attr(&attrs, "w:val"))
+                if let (Some(num_id), Some(abstract_id)) = (num_id.as_ref(), attr(&attrs, "w:val"))
                 {
                     abstract_for_num.insert(num_id.clone(), abstract_id.to_string());
                 }

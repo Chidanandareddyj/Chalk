@@ -14,6 +14,7 @@ Based on branch `fix-and-phase-5-6`. The HANDOFF bugs are fixed and Phases 5 and
 - Phase 6b OCR uses Windows.Media.Ocr and writes `{stem}.txt`; Searchable PDF writes `{stem}-searchable.pdf` with the image and invisible OCR text. Both are in image More. Remove background stays hidden because no bundled ONNX runtime/model is available.
 - Image More currently offers 19 actions on this PC: 17 existing actions plus Text (OCR) and Searchable PDF. HEIC is hidden because the codec probe failed; Remove background is hidden because its engine/model is unavailable.
 - Phase 7 Settings is implemented: the corner and Start with Windows choice persist in `%APPDATA%\Chalk\settings.json`; changing the corner updates the puck and job-card placement; Start with Windows writes/removes the current user's HKCU Run value. The locked rows are muted text, and the privacy footer matches the mockup copy. Live tray interaction, registry write/removal, and restart persistence have not been manually exercised.
+- Static implementation refinements: WIC HEIC availability now also requires a nonempty encoded probe file; Word list rendering preserves ordered versus bullet list metadata where available; OCR checks cancellation after recognition before returning text or a missing-language error. Settings corner diagrams, spacing, taskbar marker, and dividers were adjusted against `settings.png`.
 - Word's HTML print path has clearer font fallbacks, heading/paragraph/list/table spacing, print margins, and bounded images. It remains an approximation: exact pagination, floating images, headers/footers, columns, text boxes, and advanced section layout may differ from Word.
 - All real-desktop checks remain unverified because the owner asked to skip Step 1. Phase 8 screenshots and Task Manager CPU measurement are still pending.
 
@@ -63,6 +64,7 @@ Based on branch `fix-and-phase-5-6`. The HANDOFF bugs are fixed and Phases 5 and
 - Before Phase 6b integration, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (**115 passed**), `npm run build`, and `npm test` (**6 passed**) passed on the Phase 2 tree.
 - Phase 6b integration: `cargo check`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `npm run build`, and `npm test` (**6 passed**) completed. The Rust test suite was interrupted at the owner's request and has no result for this revision. The engine contributor separately reported passing OCR and searchable-PDF tests, including recognized generated text and `pdftotext` extraction.
 - Phase 7 additions: `cargo check`, `cargo clippy --all-targets -- -D warnings`, and `npm run build` completed. Tests were deferred at the owner's request.
+- After the parallel implementation audits: `cargo fmt -- --check`, `cargo check`, `cargo clippy --all-targets -- -D warnings`, and `npm run build` completed. No tests were run at the owner's instruction. A fresh `npm run tauri build` is in progress for the final merged tree; install/run is deferred.
 - The HEIF/HEVC probe ran on this PC and returned unavailable. The More catalog omits HEIC. No Explorer drag, live display change, DPI switch, or screenshot was manually exercised.
 
 ## Needs Windows (not verifiable here)
@@ -119,4 +121,4 @@ Use the sample files from SPEC §1 (`photo.png`, `intro.mp4`, `resume.pdf`, `not
 - The Phase 2 screenshot test rewrites `screenshots/phase-2-wheel.png`. The verify script restores it.
 
 ## Next step
-Phase 6b OCR/Searchable PDF and Phase 7 Settings are implemented; Remove background remains hidden. Continue with the release package build. Phase 8 real-desktop screenshots, idle CPU, installer run and sample conversions are deferred at the owner's request. Do not claim these as verified; capture screenshots and complete the Windows checklist in a later test pass.
+Phase 6b OCR/Searchable PDF and Phase 7 Settings are implemented; Remove background remains hidden. Rebuild/package the release artifact, open the PR to `main`, and do not merge it. Phase 8 real-desktop screenshots, idle CPU, installer run and sample conversions are deferred at the owner's request. Do not claim these as verified; capture screenshots and complete the Windows checklist in a later test pass.
