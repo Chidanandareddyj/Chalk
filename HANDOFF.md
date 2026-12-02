@@ -129,4 +129,4 @@ Use the sample files from SPEC §1 (`photo.png`, `intro.mp4`, `resume.pdf`, `not
 - The Phase 2 screenshot test rewrites `screenshots/phase-2-wheel.png`. The verify script restores it.
 
 ## Next step
-Phase 6b OCR/Searchable PDF and Phase 7 Settings are implemented; Remove background remains hidden. The release MSI and EXE are built. Open the PR to `main` and do not merge it. Phase 8 real-desktop screenshots, idle CPU, installer run and sample conversions are deferred at the owner's request. Do not claim these as verified; capture screenshots and complete the Windows checklist in a later test pass.
+Phase 6b OCR/Searchable PDF and Phase 7 Settings are implemented; Remove background remains hidden. The release MSI and EXE are built. PR #2 is open into `main` and must not be merged by this task: https://github.com/Chidanandareddyj/Chalk/pull/2. Phase 8 real-desktop screenshots, idle CPU, installer run and sample conversions are deferred at the owner's request. Do not claim these as verified; capture screenshots and complete the Windows checklist in a later test pass.
