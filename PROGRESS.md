@@ -2,6 +2,10 @@
 
 Times are IST (UTC+5:30). Newest at the bottom.
 
+## 2 Dec 2026 — `finish-phases-7-8`
+
+- **19:12** Windows Phase 0–6 checklist skipped at the owner's request. `npm install` passed; `npm run tauri dev` compiled and launched the app. No real-desktop checklist item was verified. Baseline checks passed: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, 111 `cargo test` tests, `npm run build`, and 6 `npm test` tests. Proceeding with implementation under that limitation.
+
 ## 2 Dec 2026
 
 - **17:35** Cloned, read HANDOFF/SPEC/AGENT. Branch `fix-and-phase-5-6` off `main`.

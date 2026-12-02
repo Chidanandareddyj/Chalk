@@ -1,6 +1,8 @@
 # Handoff
 
-Branch `fix-and-phase-5-6`. The HANDOFF bugs are fixed and Phases 5 and 6 are implemented. Everything that can run on Linux was verified there (Windows-target clippy, plus the unit tests running under Wine). Nothing has been run on a real Windows desktop yet; that is the checklist below.
+Based on branch `fix-and-phase-5-6`. The HANDOFF bugs are fixed and Phases 5 and 6 are implemented. Everything that can run on Linux was verified there (Windows-target clippy, plus the unit tests running under Wine). Nothing has been run on a real Windows desktop yet; that is the checklist below.
+
+**Windows verification status for `finish-phases-7-8`:** The owner asked to skip the Phase 0–6 real-desktop checklist. `npm install` completed and `npm run tauri dev` compiled and launched the app on Windows, but the tray, Explorer drag/drop, conversions, DPI placement, Recycle Bin, and Task Manager checks below were not performed. Do not treat those unchecked items as passes.
 
 ## What works
 
