@@ -1,76 +1,65 @@
 # Handoff
 
-Phase 2 is done. Do not start Phase 3 until the owner says so.
+Phases 0–4 are implemented. Phase 5 (other wheels/engines) must not start until the owner says so.
 
 ## Now
 
-Phase 2 complete: native `IDropTarget` on the puck and wheel, the image radial wheel from `mockups/wheel.png`, hover lift/yellow highlight, Fraunces caption, a shell-backed drag thumbnail, and drop logging. No conversion or card window yet.
+Phase 3 done in code: dropping on an image tile runs a real job that writes `photo-100kb.jpg` next to the untouched original, with a progress card during the job and a done card with real sizes plus Open / Show in Explorer / Copy / Undo. Phase 4 done in code: cancel kills the work and removes `.part`, Undo recycles only the outputs, errors show the error card with Try again, and output names collide as `-2`, `-3`, …
+
+Two DoD items still need a human on a real desktop: the manual Recycle Bin check and the owner’s visual review of the three new screenshots against the mockups. This agent could not render the PNGs (no image support in this harness), so pixel fidelity is unverified — see "Outstanding".
 
 ## Works
 
-- **Drop path (`src-tauri/src/overlay/drop_target.rs`, `window.rs`):**
-  - `RegisterDragDrop` on the puck and wheel HWNDs; `RevokeDragDrop` on shutdown.
-  - `DragEnter` reads `CF_HDROP` (falling back to `FileNameW`) only; never reads image/video bytes and never touches WebView2/JS/IPC.
-  - `DragEnter` detects the file kind with `catalog::kind_of`; unknown or mixed drags stay hidden with `DROPEFFECT_NONE`.
-  - `DragOver` converts the screen point to DIPs, hit-tests the wheel, repaints on hover change, and moves the thumbnail every message. Effect is `COPY` only over an enabled tile; `NONE` on hub, gap, or disabled tile.
-  - `DragLeave` hides the wheel and thumbnail and returns the puck to idle. Esc is left to Explorer.
-  - `Drop` re-reads the path list (never trusts a stale list), resolves the tile, logs `chalk: drop action <Action> on N file(s): ...`, and hides. Hub/gap/disabled drops do nothing.
-  - All callbacks run on the UI thread. `Rc<RefCell<WheelUi>>` is used deliberately instead of `Arc<Mutex<_>>`; OLE calls the target on the STA that registered it.
-- **Wheel (`src-tauri/src/overlay/paint.rs`, `catalog.rs`, `geometry.rs`, `hit.rs`):**
-  - Image wheel: JPG, PDF, WebP, Compress, More, 1 MB, 100 KB, 50 KB at 45° each, starting at 12 o'clock so 100 KB lands at 9 o'clock as in the mockup.
-  - Resting radius 214 DIP, active radius 226 DIP, inner radius 98 DIP, 2° half-gap. Hover tile fills `#F4D35E`, text goes slate, label shifts 4 DIP outward.
-  - Dashed chalk guide near the outer edge on resting tiles; hub disc + dashed inner ring + 60 DIP Chalk mark with the yellow dash at 180°.
-  - Caption uses Fraunces italic 21 in yellow plus the hand-drawn underline. Active caption is `makes photo-100kb.jpg`.
-  - More is labelled `All actions` (not `All 61`).
-  - Hit-test uses the resting `WHEEL_R1_DIP` so the grown active tile does not steal the neighbouring hover.
-  - Unit tests cover 8-tile and 6-tile wheels, gaps, hub, outside radius, tile mapping, catalog captions, naming, geometry, and the 150% DPI puck layout.
-- **Drag thumbnail (`src-tauri/src/overlay/thumb.rs`, `paint.rs`):**
-  - `IShellItemImageFactory::GetImage` gets the same shell thumbnail Explorer caches, decoded through WIC into a D2D bitmap.
-  - Painted as a 6°-rotated 96×72 DIP card with a 3 DIP chalk border, soft shadow, yellow `+` badge, and a `Space Mono` filename tag beneath it.
-  - Thumb HWND is `WS_EX_TRANSPARENT` and is *not* a drop target; the wheel underneath handles the drag. The wheel window covers the puck so moving from the puck to the wheel never crosses a dead gap.
-- **Fonts (`src-tauri/src/overlay/fonts.rs`):**
-  - DirectWrite private collection loaded from the bundled Fraunces, Atkinson Hyperlegible, and Space Mono files, with the `Fraunces` → `Fraunces 9pt` alias.
-  - Fraunces italic is used only for `makes ...`; UI labels are Atkinson; sizes and sublabels are Space Mono.
-- **Puck (unchanged Phase 1 behaviour):**
-  - Direct2D `ID2D1DCRenderTarget` + premultiplied DIB + `UpdateLayeredWindow`; idle/live/error states via `WM_CHALK_SET_PUCK`.
-  - `WM_DPICHANGED`, `WM_DISPLAYCHANGE`, and `WM_SETTINGCHANGE` still reposition/reflow the puck.
-- **Checks run at the end of this phase:**
-  - `cargo test`: **62 passed, 0 failed**.
-  - `cargo clippy --all-targets -- -D warnings`: **0 warnings**.
-  - `cargo build`: **pass**.
-  - `npm run build`: unchanged from Phase 1; no frontend source changed in Phase 2.
+### Phase 3 — photo job end to end
 
-## Does not work / limitations
+- **Drop → job (`src-tauri/src/app.rs`, `overlay/drop_target.rs`, `overlay/window.rs`):** `finish_drop` still does no IPC/JS; it returns a `DropOutcome` that `app.rs` hands to `JobManager::enqueue_drop`. The wheel hides, then the job runs one-at-a-time.
+- **Job manager (`src-tauri/src/job/manager.rs`):** single active job; `ProgressPayload` / `DonePayload` / `ErrorPayload` emitted to the card window over Tauri events; `get_current_card` rehydrates the card on mount so a mid-job window reload still shows state. Failed jobs keep action+sources for `try_again` (fixed in `31a3531`).
+- **Image engine (`src-tauri/src/engine/image.rs`):** in-process Rust `image` crate. `fit_under` binary-searches JPEG quality to land ≤ target bytes (100 KB / 50 KB / 1 MB tiles); `compress` refuses to emit a larger file and cleans `.part`; `to_pdf` writes a minimal `%PDF` via `.part`. All writes go through a temp `.part` then rename, so a cancelled/failed job never leaves a half file.
+- **Output naming (`src-tauri/src/job/names.rs`):** `photo-100kb.jpg` next to the original; case-insensitive never-equals-original guard (`photo.jpg` → `photo-jpg.jpg`); existing files get `-2`, `-3`, …
+- **Cards (`src/cards/*`, `src/App.tsx`, `src/lib/ipc.ts`, `src/window.ts`):** progress card with elapsed time and percent, done card with real old/new sizes, error card with `Try again` / `Show file` / `Dismiss`. Commands: `cancel_job`, `open_output`, `show_in_explorer`, `copy_output`, `undo_job`, `dismiss`, `try_again`, `get_current_card` (`src-tauri/src/ipc.rs`).
+- **Original untouched:** `fit_under_100kb_leaves_original_untouched` and the end-to-end manager test hash the source before/after; output is a new file beside it.
 
-- **No conversion yet.** A drop logs the action and hides the wheel; no output file is written. That is Phase 3.
-- **No real Explorer drag was automated in this harness.** The native target is registered and the wheel/drop paths are exercised by in-process hooks and unit tests, but the DoD still needs one manual drag of `photo.png` from Explorer on the interactive desktop.
-- **Wheel centre differs from the SPEC §4 sentence.** The SPEC says the wheel centre is the puck centre; the mockup shows it inset inward so the caption and full ring fit on screen. Implemented per the mockup: wheel centre at `work.right - 260 DIP`, `work.bottom - 254 DIP`; confirmed against `mockups/wheel.png` (1440×900, 48 px taskbar → 1180, 598).
-- **Thumbnail is loaded synchronously on DragEnter.** A large/network/slow file could briefly stall the drag thread while the shell renders the thumbnail. Acceptable for Phase 2; move it behind a tiny cache or an async prewarm if it shows up in Phase 3.
-- **More does not open a panel yet.** Dropping on More logs `More`; the panel is Phase 6. Other enabled tiles log their action too, by design until Phase 3.
-- **Drop effect on an inert drop.** `DragOver` returns `DROPEFFECT_NONE` for hub/gap/disabled, so Explorer normally never calls `Drop` there. If it does, the wheel hides with no action and the effect stays `NONE` (not `COPY` as the step-5 shorthand in §8.2 could be read).
-- **No grain/turbulence.** Solid slate/board fills plus dashes match geometry, colours, and fonts; the SVG grain is still optional.
-- **No mid-drag display-change reflow.** The puck keeps its position during a drag; a monitor/work-area change while the wheel is open is not re-laid out.
-- **Thumbnail preview quality** depends on the shell thumbnail cache; the saved screenshot uses a small generated landscape placeholder, not the user's file.
-- `src-tauri/icons/icon.icns` and unused Store/Square logos are still stock Tauri placeholders; the Windows `.ico`/PNG icons are the Chalk mark.
+### Phase 4 — cancel, undo, error, names
+
+- **Cancel:** image jobs poll the `AtomicBool` between quality steps and delete `.part`; FFmpeg jobs get a real kill — `engine/ffmpeg.rs` wraps the child in a Windows Job Object and `TerminateJobObject` on cancel (`job_object_terminate_kills_child_quickly` test). `.part` cleanup verified (`image_cancel_stops_before_writing_output_and_cleans_part`, `cancel_during_fit_cleans_part`).
+- **Undo:** `job/undo.rs` uses `IFileOperation` + `FOF_ALLOWUNDO` — the shell’s own Recycle Bin path — over only that job’s `output_paths`. `undo_recycles_output_and_keeps_original` asserts the output is gone and the original is byte-identical.
+- **Errors:** plain-English `EngineError` (technical detail logged, not shown); truncated PNG/MP4 inputs produce the error card without leaking a `.part` (`image_truncated_file_returns_plain_english_error_without_part_file`, `truncated_mp4_probe_or_run_errors_cleanly`).
+- **Collision names:** `names.rs` tests cover `-2`/`-3`, same-extension self-collision, and size suffixes.
+
+### Checks run
+
+- `cargo test`: **78 passed, 0 failed** (includes `fit_under` ≤ target, end-to-end image job, cancel cleanup, undo, names, FFmpeg Job Object kill).
+- `npm test` (`node --test src/lib/format.test.ts`): **2 passed**.
+- Earlier phases: `cargo clippy -D warnings` clean, `cargo build` and `npm run build` pass.
+
+### Screenshots (unverified visually in this harness)
+
+- `screenshots/phase-3-progress.png` (362×232) vs `mockups/progress.png`
+- `screenshots/phase-3-done.png` (420×280) vs `mockups/done.png`
+- `screenshots/phase-4-error.png` (386×280) vs `mockups/error.png`
+
+The captures are card-region crops; the mockups are full 1440×900 screens, so a direct pixel diff isn’t meaningful — the owner should eyeball them.
+
+## Does not work / limitations / outstanding
+
+- **Recycle Bin manual check — OUTSTANDING.** Undo calls the real `IFileOperation`/`FOF_ALLOWUNDO` path and the test confirms the file leaves its folder, but nobody has opened the Recycle Bin on a real desktop to confirm the file is actually there and restorable. DoD requires this manual check.
+- **Real Explorer drag still not automated.** Same caveat as Phase 2: drop→job is wired through `DropOutcome` and covered by unit/integration tests, but no live Explorer drag has been run in this harness. Needs one manual `photo.png` drag on the desktop.
+- **Visual match unverified.** This environment cannot render images, so progress/done/error cards are compared to mockups only by code/tokens, not pixels. If the owner spots a gap, fix in Phase 8 or on request — do not restyle silently.
+- **FFmpeg path is plumbed but not exercised end-to-end** for video/audio (Phase 5). `h264_mf` remains the shipped encoder per `NOTICE`.
+- **All 8 image-wheel tiles are live, not just the fits.** `catalog.rs` shows JPG / PDF / WebP / Compress / More / 1 MB / 100 KB / 50 KB, and `engine/image.rs::run_image_action` implements every non-More action (convert, compress, `to_pdf`, three `fit_under` sizes). Phase 5 still owns the other file types' wheels and FFmpeg-backed engines.
+- **Non-image wheels appear but cannot convert yet.** `kind_of` already detects video/pdf/docx/audio and `catalog::wheel` returns their tiles, so a drag of `intro.mp4` shows the video wheel. A drop produces real output names via `output_plan`, shows the progress card, then `run_image_action` hits its `other` arm → error card `Couldn't run that action.` / `This image action is not available.` (`engine/image.rs:280`). Safe failure — no writes — but the copy says "image action" even for a video, and the wheels are effectively Phase 5 previews. Flag for owner whether to hide non-image kinds until Phase 5.
+- Carried over from Phase 2: synchronous thumbnail load on DragEnter, no mid-drag display reflow, no SVG grain, stock `.icns`/logo placeholders.
 
 ## Encoder shipped
 
-- Unchanged from Phase 0: **`h264_mf`** (Windows Media Foundation H.264) via BtbN LGPL shared FFmpeg (`libopenh264` fallback). See `NOTICE`.
-
-## Screenshot
-
-- `screenshots/phase-2-wheel.png` — the real layered wheel + drag thumbnail + live puck captured with `BitBlt` from the screen at 96 DPI, over a test-only opaque matte so the caption is readable. Compare with `mockups/wheel.png` and `mockups/wheel-crop.png`.
-- `screenshots/phase-1-puck.png` — Phase 1 puck capture.
+- Unchanged: **`h264_mf`** (Windows Media Foundation H.264) via BtbN LGPL shared FFmpeg (`libopenh264` fallback). See `NOTICE`.
 
 ## Next step
 
-Phase 3 only, when asked: job manager + image `Fit under 100 KB` end to end. Run the FFmpeg sidecar with `h264_mf` for video later; for the image wheel, produce `photo-100kb.jpg` next to the untouched original, enforce the 100 KB ceiling, show the progress card during the job and the done card with real sizes, and add Open / Show in Explorer / Copy. Keep the original byte-for-byte unchanged (test it).
+**Wait for the owner.** Phase 5 (video/PDF/Word/audio wheels + engines per SPEC §9) is authorized only after owner review. Before starting, the owner should: (1) do the manual Recycle Bin check on Undo, (2) do one live Explorer drag of `photo.png` → 100 KB, and (3) compare the three new screenshots to the mockups.
 
 ## Notes / questions
 
-- The wheel window covers the puck (`wheel_window_rect` unions the wheel, caption, shadow, and puck). Do not shrink it to the ring only: the drag would fall into a dead gap while moving from the puck to the wheel.
-- The thumb window sits above the wheel in z-order but is `WS_EX_TRANSPARENT`; `WindowFromPoint` skips it, so the wheel remains the effective drop target.
-- `D2DPainter::render_target()` exists only to create the thumbnail bitmap outside a draw pass; it is the same `ID2D1DCRenderTarget` cast to `ID2D1RenderTarget`.
-- The screenshot test creates a temporary backdrop window; production never creates it. Its generated landscape is only a placeholder for the thumbnail.
-- `paint.rs` draws the active tile at 226 DIP but hit-tests at 214 DIP; see SPEC §8.3.
-- Phase 2 tests are 62 total, up from 31 at Phase 1.
+- Card payloads use `camelCase` serde; `Surface` serializes `snake_case` (`progress`/`done`/`error`) — `src/window.ts` mirrors this.
+- `manager.rs` `Active.handle` holds the FFmpeg `JobHandle` for Job-Object kill; image jobs leave it `None`.
+- `undo_outputs` iterates outputs and stops on first recycle error — partial undo leaves remaining outputs in place (acceptable; error surfaces on the card).
