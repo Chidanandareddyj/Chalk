@@ -97,6 +97,25 @@ struct ManagerState {
     current_card: Option<UiShowPayload>,
 }
 
+impl ManagerState {
+    fn record_job(
+        &mut self,
+        id: String,
+        action: ActionId,
+        sources: Vec<PathBuf>,
+        outputs: Vec<PathBuf>,
+    ) {
+        self.history.insert(
+            id,
+            JobRecord {
+                action,
+                sources,
+                outputs,
+            },
+        );
+    }
+}
+
 struct Request {
     action: ActionId,
     sources: Vec<PathBuf>,
@@ -336,6 +355,31 @@ async fn execute_image_job(
         Ok(v) => v,
         Err(e) => {
             eprintln!("chalk: output_plan failed: {e}");
+            let first_name = sources.first().map(|p| display_name(p)).unwrap_or_default();
+            let payload = ErrorPayload {
+                job_id: id.clone(),
+                title: "Couldn't plan where to save.".into(),
+                body: "Something went wrong before work began. Nothing was made.".into(),
+                meta: format!("{} is unchanged · {}", first_name, short_action(action)),
+                elapsed_ms: 0,
+                original_path: sources
+                    .first()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            };
+            if let Ok(mut s) = state.lock() {
+                s.record_job(id, action, sources, Vec::new());
+            }
+            show(
+                app,
+                &state,
+                UiShowPayload {
+                    surface: Surface::Error,
+                    payload: serde_json::to_value(&payload).unwrap_or_default(),
+                },
+            );
+            crate::card_window::show_card(app, corner, 350.0, 260.0);
+            post_puck_state(puck, PuckState::Error);
             return;
         }
     };
@@ -363,7 +407,7 @@ async fn execute_image_job(
         },
     );
     emit_progress(app, &progress);
-    crate::card_window::show_card(app, corner, 330.0, 176.0);
+    crate::card_window::show_card(app, corner, 330.0, 200.0);
 
     let act = action;
     let srcs = sources.clone();
@@ -466,14 +510,7 @@ async fn execute_image_job(
             };
 
             if let Ok(mut s) = state.lock() {
-                s.history.insert(
-                    id.clone(),
-                    JobRecord {
-                        action,
-                        sources: sources.clone(),
-                        outputs: outputs.clone(),
-                    },
-                );
+                s.record_job(id.clone(), action, sources.clone(), outputs.clone());
                 if !primary.is_empty() {
                     s.by_primary_output.insert(primary, outputs);
                 }
@@ -488,7 +525,7 @@ async fn execute_image_job(
                     payload: serde_json::to_value(&payload).unwrap_or_default(),
                 },
             );
-            crate::card_window::show_card(app, corner, 386.0, 232.0);
+            crate::card_window::show_card(app, corner, 386.0, 250.0);
         }
         Ok(Err(e)) => {
             // Cancelled mid-flight surfaces as EngineError from the engine.
@@ -505,6 +542,9 @@ async fn execute_image_job(
                 return;
             }
 
+            if let Ok(mut s) = state.lock() {
+                s.record_job(id.clone(), action, sources.clone(), Vec::new());
+            }
             post_puck_state(puck, PuckState::Error);
             let first_name = sources.first().map(|p| display_name(p)).unwrap_or_default();
             let payload = ErrorPayload {
@@ -526,7 +566,7 @@ async fn execute_image_job(
                     payload: serde_json::to_value(&payload).unwrap_or_default(),
                 },
             );
-            crate::card_window::show_card(app, corner, 350.0, 224.0);
+            crate::card_window::show_card(app, corner, 350.0, 260.0);
         }
         Err(join_err) => {
             eprintln!("chalk: job task join error: {join_err}");
@@ -634,6 +674,111 @@ mod tests {
             .unwrap_or_else(|| std::ffi::OsString::from("out"));
         name.push(".part");
         parent.join(name)
+    }
+
+    #[test]
+    fn payloads_serialize_with_window_camel_case_keys() {
+        let progress = serde_json::to_value(ProgressPayload {
+            job_id: "j".into(),
+            title: "t".into(),
+            subtitle: "s".into(),
+            percent: Some(1),
+            elapsed_ms: 2,
+            n_files: 3,
+        })
+        .unwrap();
+        assert_eq!(
+            progress
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "elapsedMs",
+                "jobId",
+                "nFiles",
+                "percent",
+                "subtitle",
+                "title"
+            ]
+        );
+
+        let done = serde_json::to_value(DonePayload {
+            job_id: "j".into(),
+            badge: None,
+            output_name: "o".into(),
+            source_label: "s".into(),
+            old_size_bytes: 1,
+            new_size_bytes: 2,
+            primary_output_path: "p".into(),
+            output_paths: vec!["p".into()],
+            n_files: 1,
+        })
+        .unwrap();
+        assert_eq!(
+            done.as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "badge",
+                "jobId",
+                "nFiles",
+                "newSizeBytes",
+                "oldSizeBytes",
+                "outputName",
+                "outputPaths",
+                "primaryOutputPath",
+                "sourceLabel"
+            ]
+        );
+
+        let error = serde_json::to_value(ErrorPayload {
+            job_id: "j".into(),
+            title: "t".into(),
+            body: "b".into(),
+            meta: "m".into(),
+            elapsed_ms: 1,
+            original_path: "p".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            error
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "body",
+                "elapsedMs",
+                "jobId",
+                "meta",
+                "originalPath",
+                "title"
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_job_record_keeps_action_and_sources_for_retry() {
+        let mut state = ManagerState::default();
+        let sources = vec![PathBuf::from("input.png")];
+        state.record_job(
+            "failed-job".into(),
+            ActionId::ImageJpg,
+            sources.clone(),
+            Vec::new(),
+        );
+        let retry = state
+            .history
+            .get("failed-job")
+            .expect("failed job is retryable");
+        assert_eq!(retry.action, ActionId::ImageJpg);
+        assert_eq!(retry.sources, sources);
+        assert!(retry.outputs.is_empty());
     }
 
     #[test]
