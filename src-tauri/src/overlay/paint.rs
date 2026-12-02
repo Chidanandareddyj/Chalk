@@ -5,24 +5,22 @@
 
 use std::ffi::c_void;
 
-use windows::core::Interface;
-use windows_numerics::{Matrix3x2, Vector2};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
-    D2D1_PIXEL_FORMAT, D2D_SIZE_F, D2D_RECT_F,
+    D2D_RECT_F, D2D_SIZE_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Brush, ID2D1DCRenderTarget, ID2D1Factory, ID2D1RenderTarget,
-    ID2D1StrokeStyle, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND,
-    D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM,
+    D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
+    D2D1_LINE_JOIN_ROUND, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
     D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
+    ID2D1Brush, ID2D1DCRenderTarget, ID2D1Factory, ID2D1RenderTarget, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
@@ -32,10 +30,13 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, ReleaseDC,
+    SelectObject,
 };
-use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
+use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
+use windows::core::Interface;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::catalog::Tile;
 use crate::dpi::px_to_dip;
@@ -312,7 +313,15 @@ impl D2DPainter {
         label: &str,
     ) -> windows::core::Result<()> {
         self.render_layered(hwnd, win_rect, dpi, |rt| {
-            paint_thumb(rt, &self.factory, &self.round_cap, text, fonts, thumb, label)
+            paint_thumb(
+                rt,
+                &self.factory,
+                &self.round_cap,
+                text,
+                fonts,
+                thumb,
+                label,
+            )
         })
     }
 
@@ -624,7 +633,11 @@ pub fn paint_mark(
             sink.Close()?;
 
             let stroke_w = if is_yellow { 3.6 * scale } else { 2.6 * scale };
-            let brush = if is_yellow { &yellow_brush } else { &chalk_brush };
+            let brush = if is_yellow {
+                &yellow_brush
+            } else {
+                &chalk_brush
+            };
             rt.DrawGeometry(&path, brush, stroke_w, round_cap);
         }
 
@@ -1032,13 +1045,7 @@ fn draw_thumb(
 
         // Drop shadow behind the tilted card.
         let shadow = solid(rt, rgb(0, 0, 0, 0.45))?;
-        let shadow_rr = rounded(
-            img_left,
-            img_top + 10.0,
-            img_right,
-            img_bottom + 10.0,
-            8.0,
-        );
+        let shadow_rr = rounded(img_left, img_top + 10.0, img_right, img_bottom + 10.0, 8.0);
         rt.FillRoundedRectangle(&shadow_rr, &shadow);
 
         let card = rounded(img_left, img_top, img_right, img_bottom, 8.0);
@@ -1096,12 +1103,10 @@ fn draw_thumb(
         let tag_top = img_bottom + 8.0; // 96 DIP
         let tag_text = truncate_label(label);
         let utf16: Vec<u16> = tag_text.encode_utf16().collect();
-        let layout: IDWriteTextLayout = fonts.factory.CreateTextLayout(
-            &utf16,
-            &text.tag_mono_11,
-            118.0,
-            17.0,
-        )?;
+        let layout: IDWriteTextLayout =
+            fonts
+                .factory
+                .CreateTextLayout(&utf16, &text.tag_mono_11, 118.0, 17.0)?;
         let tag_w = (layout_width(&layout) + 14.0).clamp(36.0, 132.0);
         let tag = rounded(12.0, tag_top, 12.0 + tag_w, tag_top + 19.0, 5.0);
         let tag_fill = solid(rt, SLATE)?;

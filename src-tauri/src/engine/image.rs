@@ -1,6 +1,6 @@
 //! In-process image convert / compress / fit-under / PDF. SPEC.md §9.3.
 
-use super::{cancelled_error, display_name, log_technical_error, EngineError};
+use super::{EngineError, cancelled_error, display_name, log_technical_error};
 use crate::catalog::ActionId;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageEncoder, ImageFormat, RgbImage};
@@ -173,16 +173,14 @@ where
 pub fn compress(src: &Path, out_path: &Path, cancel: &AtomicBool) -> Result<u64, EngineError> {
     let name = display_name(src);
     check_cancel(src, cancel)?;
-    let src_size = fs::metadata(src)
-        .map(|m| m.len())
-        .map_err(|e| {
-            log_technical_error("image::compress/meta", &e.to_string());
-            EngineError::new(
-                format!("Couldn't read {name}"),
-                "The image could not be opened. Nothing was made.",
-                e.to_string(),
-            )
-        })?;
+    let src_size = fs::metadata(src).map(|m| m.len()).map_err(|e| {
+        log_technical_error("image::compress/meta", &e.to_string());
+        EngineError::new(
+            format!("Couldn't read {name}"),
+            "The image could not be opened. Nothing was made.",
+            e.to_string(),
+        )
+    })?;
 
     let img = decode(src)?;
     check_cancel(src, cancel)?;
@@ -386,10 +384,7 @@ fn write_bytes_atomic(
         let mut writer = BufWriter::new(file);
         writer.write_all(bytes).map_err(|e| e.to_string())?;
         writer.flush().map_err(|e| e.to_string())?;
-        writer
-            .get_ref()
-            .sync_all()
-            .map_err(|e| e.to_string())?;
+        writer.get_ref().sync_all().map_err(|e| e.to_string())?;
         Ok(())
     })();
 
@@ -418,16 +413,14 @@ fn write_bytes_atomic(
         ));
     }
 
-    fs::metadata(dst)
-        .map(|m| m.len())
-        .map_err(|e| {
-            log_technical_error("image::metadata", &e.to_string());
-            EngineError::new(
-                format!("Couldn't write {}", display_name(dst)),
-                "Something went wrong while saving the new file. Nothing was made.",
-                e.to_string(),
-            )
-        })
+    fs::metadata(dst).map(|m| m.len()).map_err(|e| {
+        log_technical_error("image::metadata", &e.to_string());
+        EngineError::new(
+            format!("Couldn't write {}", display_name(dst)),
+            "Something went wrong while saving the new file. Nothing was made.",
+            e.to_string(),
+        )
+    })
 }
 
 fn encode_image_bytes(
@@ -632,7 +625,11 @@ mod tests {
         assert!(dst.exists());
         let jpeg = fs::read(&dst).unwrap();
         assert!(jpeg.starts_with(&[0xFF, 0xD8]), "missing JPEG SOI");
-        assert_eq!(fs::read(&src).unwrap(), before, "original must be unchanged");
+        assert_eq!(
+            fs::read(&src).unwrap(),
+            before,
+            "original must be unchanged"
+        );
         assert!(!part_path_for(&dst).exists(), ".part must be gone");
 
         fs::remove_dir_all(&dir).unwrap();
@@ -655,11 +652,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let err = convert(&src, ImageOutputFormat::Jpg, &dst, &cancel).unwrap_err();
 
-        assert!(
-            err.title.contains("Couldn't read"),
-            "title={}",
-            err.title
-        );
+        assert!(err.title.contains("Couldn't read"), "title={}", err.title);
         assert!(
             err.body.contains("damaged") || err.body.contains("incomplete"),
             "body={}",
@@ -728,7 +721,11 @@ mod tests {
         let dst = dir.join("photo-100kb.jpg");
         let cancel = AtomicBool::new(true);
         let err = fit_under(&src, 102_400, &dst, &cancel, |_| {}).unwrap_err();
-        assert!(err.title.contains("Stopped") || err.body.contains("cancelled") || err.body.contains("Nothing"));
+        assert!(
+            err.title.contains("Stopped")
+                || err.body.contains("cancelled")
+                || err.body.contains("Nothing")
+        );
         assert!(!dst.exists());
         assert!(!part_path_for(&dst).exists());
         assert_eq!(fs::read(&src).unwrap(), before);

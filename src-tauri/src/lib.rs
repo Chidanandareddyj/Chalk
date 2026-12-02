@@ -4,6 +4,7 @@ mod catalog;
 mod dpi;
 pub mod engine;
 mod geometry;
+mod ipc;
 mod job;
 mod overlay;
 mod tray;

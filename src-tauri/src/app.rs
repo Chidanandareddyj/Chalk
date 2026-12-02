@@ -1,18 +1,19 @@
 //! Setup, single instance, refuse elevated. See SPEC.md §7 and §16.
 
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use tauri::Manager;
-use windows::core::w;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcess, OpenMutexW, OpenProcessToken, MUTEX_ALL_ACCESS,
+    CreateMutexW, GetCurrentProcess, MUTEX_ALL_ACCESS, OpenMutexW, OpenProcessToken,
 };
-use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+use windows::core::w;
 
 use crate::geometry::Corner;
+use crate::job::manager::JobManager;
 use crate::overlay::window::Overlay;
 use crate::tray;
 
@@ -36,9 +37,10 @@ impl Drop for SingleInstanceGuard {
     }
 }
 
-struct AppState {
+pub struct AppState {
     _single_instance: SingleInstanceGuard,
     overlay: Mutex<Option<Overlay>>,
+    pub jobs: JobManager,
 }
 
 pub fn run() {
@@ -52,16 +54,37 @@ pub fn run() {
     };
 
     let app = tauri::Builder::default()
-        .manage(AppState {
-            _single_instance: guard,
-            overlay: Mutex::new(None),
-        })
-        .setup(|app| {
+        .invoke_handler(tauri::generate_handler![
+            crate::ipc::cancel_job,
+            crate::ipc::open_output,
+            crate::ipc::show_in_explorer,
+            crate::ipc::copy_output,
+            crate::ipc::undo_job,
+            crate::ipc::dismiss,
+            crate::ipc::try_again,
+            crate::ipc::get_current_card,
+        ])
+        .setup(move |app| {
             tray::create(app.handle())?;
-            let overlay = Overlay::create(Corner::BottomRight).map_err(|err| {
+
+            let jobs = JobManager::new(app.handle().clone(), Corner::BottomRight);
+            let jobs_for_drop = jobs.clone();
+            let overlay = Overlay::create_with_handler(
+                Corner::BottomRight,
+                Some(Arc::new(move |outcome| {
+                    jobs_for_drop.enqueue_drop(outcome);
+                })),
+            )
+            .map_err(|err| {
                 std::io::Error::other(format!("failed to create puck overlay: {err}"))
             })?;
-            *app.state::<AppState>().overlay.lock().unwrap() = Some(overlay);
+            jobs.set_puck_hwnd(overlay.puck_hwnd_raw());
+
+            app.manage(AppState {
+                _single_instance: guard,
+                overlay: Mutex::new(Some(overlay)),
+                jobs,
+            });
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -75,7 +98,13 @@ pub fn run() {
             }
         }
         tauri::RunEvent::Exit => {
-            if let Some(overlay) = app_handle.state::<AppState>().overlay.lock().unwrap().take() {
+            if let Some(overlay) = app_handle
+                .state::<AppState>()
+                .overlay
+                .lock()
+                .unwrap()
+                .take()
+            {
                 overlay.destroy_all();
             }
         }

@@ -3,7 +3,7 @@
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{include_image, AppHandle, Runtime};
+use tauri::{AppHandle, Runtime, include_image};
 
 const TRAY_PNG: Image<'_> = include_image!("icons/32x32.png");
 

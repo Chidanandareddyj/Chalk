@@ -1,6 +1,6 @@
 //! FFmpeg / ffprobe sidecar with Win32 Job Object cancel. SPEC.md §9.2.
 
-use super::{cancelled_error, display_name, log_technical_error, EngineError};
+use super::{EngineError, cancelled_error, display_name, log_technical_error};
 use serde_json::Value;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -9,15 +9,15 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Arc;
 use std::time::Duration;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject, TerminateJobObject,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JobObjectExtendedLimitInformation,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject,
 };
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -583,11 +583,7 @@ mod tests {
         // probe should fail with plain English
         let probe_err = probe(&src);
         if let Err(e) = &probe_err {
-            assert!(
-                e.title.contains("Couldn't read"),
-                "probe title={}",
-                e.title
-            );
+            assert!(e.title.contains("Couldn't read"), "probe title={}", e.title);
             assert!(
                 e.body.contains("Nothing was made."),
                 "probe body={}",
@@ -622,11 +618,7 @@ mod tests {
 
         assert!(run_err.is_err(), "expected failure on truncated mp4");
         let e = run_err.unwrap_err();
-        assert!(
-            e.title.contains("Couldn't read"),
-            "run title={}",
-            e.title
-        );
+        assert!(e.title.contains("Couldn't read"), "run title={}", e.title);
         assert!(
             e.body.contains("damaged")
                 || e.body.contains("downloading")

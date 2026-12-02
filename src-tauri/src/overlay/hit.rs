@@ -58,7 +58,7 @@ pub fn hit_test(
 
 #[cfg(test)]
 mod tests {
-    use super::{hit_test, Hit};
+    use super::{Hit, hit_test};
 
     const R0: f32 = 98.0;
     const R1: f32 = 214.0;

@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::System::DataExchange::{
@@ -91,30 +90,61 @@ pub fn show_multiple_in_explorer(paths: &[PathBuf]) -> Result<(), String> {
     }
 }
 fn try_select_with_shell(paths: &[PathBuf]) -> bool {
-    if paths.is_empty() { return false; }
-    let Some(parent) = paths[0].parent() else { return false; };
-    if paths.iter().any(|p| p.parent() != Some(parent)) { return false; }
+    if paths.is_empty() {
+        return false;
+    }
+    let Some(parent) = paths[0].parent() else {
+        return false;
+    };
+    if paths.iter().any(|p| p.parent() != Some(parent)) {
+        return false;
+    }
     let parent_wide = wide(parent.as_os_str());
     unsafe {
         let mut folder = std::ptr::null_mut();
-        if SHParseDisplayName(PCWSTR(parent_wide.as_ptr()), std::ptr::null_mut(), &mut folder, 0, std::ptr::null_mut()) < 0 || folder.is_null() { return false; }
+        if SHParseDisplayName(
+            PCWSTR(parent_wide.as_ptr()),
+            std::ptr::null_mut(),
+            &mut folder,
+            0,
+            std::ptr::null_mut(),
+        ) < 0
+            || folder.is_null()
+        {
+            return false;
+        }
         let mut full_pidls = Vec::with_capacity(paths.len());
         let mut children = Vec::with_capacity(paths.len());
         let mut parsed = true;
         for path in paths {
             let path_wide = wide(path.as_os_str());
             let mut full = std::ptr::null_mut();
-            if SHParseDisplayName(PCWSTR(path_wide.as_ptr()), std::ptr::null_mut(), &mut full, 0, std::ptr::null_mut()) < 0 || full.is_null() {
+            if SHParseDisplayName(
+                PCWSTR(path_wide.as_ptr()),
+                std::ptr::null_mut(),
+                &mut full,
+                0,
+                std::ptr::null_mut(),
+            ) < 0
+                || full.is_null()
+            {
                 parsed = false;
                 break;
             }
             let child = ILFindLastID(full);
-            if child.is_null() { ILFree(full); parsed = false; break; }
+            if child.is_null() {
+                ILFree(full);
+                parsed = false;
+                break;
+            }
             full_pidls.push(full);
             children.push(child.cast_const());
         }
-        let result = parsed && SHOpenFolderAndSelectItems(folder, children.len() as u32, children.as_ptr(), 0) >= 0;
-        for pidl in full_pidls { ILFree(pidl); }
+        let result = parsed
+            && SHOpenFolderAndSelectItems(folder, children.len() as u32, children.as_ptr(), 0) >= 0;
+        for pidl in full_pidls {
+            ILFree(pidl);
+        }
         ILFree(folder);
         result
     }
@@ -226,5 +256,3 @@ mod tests {
         assert_eq!(&u[17..], &[0, 0]);
     }
 }
-
-

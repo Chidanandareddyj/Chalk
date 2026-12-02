@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use crate::{
     dpi::{dip_to_px, primary_monitor_dpi},
     geometry::{Corner, puck_rect},
@@ -57,7 +56,7 @@ pub fn show_card(app: &AppHandle, corner: Corner, card_w_dip: f32, card_h_dip: f
         if let Some(window) = window {
             let dpi = primary_monitor_dpi();
             let work = crate::geometry::primary_work_area();
-            let r = card_rect_px(corner, work, dpi, card_w_dip, card_h_dip, 0.0);
+            let r = card_rect_px(corner, work, dpi, card_w_dip, card_h_dip, 16.0);
             let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
                 r.left, r.top,
             )));

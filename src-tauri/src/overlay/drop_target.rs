@@ -8,21 +8,21 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use windows::core::{implement, w, Ref};
 use windows::Win32::Foundation::{HGLOBAL, POINT, POINTL};
 use windows::Win32::System::Com::{
-    IDataObject, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, TYMED_HGLOBAL,
+    DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL,
 };
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{
-    ReleaseStgMedium, IDropTarget, IDropTarget_Impl, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY,
-    DROPEFFECT_NONE,
+    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl,
+    ReleaseStgMedium,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+use windows::core::{Ref, implement, w};
 
-use crate::overlay::window::{DropOutcome, WheelUi};
+use crate::overlay::window::{DropHandler, WheelUi};
 
 /// `IDropTarget` implementation shared by the puck and wheel HWNDs.
 #[implement(IDropTarget)]
@@ -30,12 +30,13 @@ pub struct DropTarget {
     /// Shared wheel UI. `Rc<RefCell>` is sound because OLE delivers every
     /// `IDropTarget` callback on the STA thread that called `RegisterDragDrop`.
     ui: Rc<RefCell<WheelUi>>,
+    handler: Option<DropHandler>,
 }
 
 impl DropTarget {
     /// Creates a COM drop target that drives the shared wheel UI.
-    pub fn create(ui: Rc<RefCell<WheelUi>>) -> IDropTarget {
-        let target: DropTarget = DropTarget { ui };
+    pub fn create(ui: Rc<RefCell<WheelUi>>, handler: Option<DropHandler>) -> IDropTarget {
+        let target: DropTarget = DropTarget { ui, handler };
         target.into()
     }
 }
@@ -118,17 +119,23 @@ impl IDropTarget_Impl for DropTarget_Impl {
         };
 
         match ui.finish_drop(paths, point_from(pt)) {
-            Some(DropOutcome { action, paths }) => {
+            Some(outcome) => {
                 // Phase 2 stops here: log the action, do not convert yet.
                 eprintln!(
-                    "chalk: drop action {action:?} on {} file(s): {}",
-                    paths.len(),
-                    paths
+                    "chalk: drop action {:?} on {} file(s): {}",
+                    outcome.action,
+                    outcome.paths.len(),
+                    outcome
+                        .paths
                         .iter()
                         .map(|p| p.display().to_string())
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
+                drop(ui);
+                if let Some(handler) = &self.handler {
+                    handler(outcome);
+                }
                 unsafe { *pdweffect = DROPEFFECT_COPY };
             }
             None => unsafe { *pdweffect = DROPEFFECT_NONE },
@@ -227,6 +234,7 @@ mod tests {
         fn assert_ctor(
             _: fn(
                 std::rc::Rc<std::cell::RefCell<crate::overlay::window::WheelUi>>,
+                Option<crate::overlay::window::DropHandler>,
             ) -> windows::Win32::System::Ole::IDropTarget,
         ) {
         }

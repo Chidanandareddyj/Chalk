@@ -319,9 +319,7 @@ pub fn caption(action: ActionId, sources: &[PathBuf]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        caption, kind_of, wheel, wheel_start_deg, ActionId, FileKind, Tile,
-    };
+    use super::{ActionId, FileKind, Tile, caption, kind_of, wheel, wheel_start_deg};
     use std::fs;
     use std::path::PathBuf;
 

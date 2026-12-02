@@ -55,7 +55,7 @@ fn profile_output_dir() -> Option<PathBuf> {
 }
 
 fn looks_like_profile_dir(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n == "debug" || n == "release" || n.contains("debug") || n.contains("release"))
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        n == "debug" || n == "release" || n.contains("debug") || n.contains("release")
+    })
 }

@@ -20,7 +20,11 @@ pub struct EngineError {
 }
 
 impl EngineError {
-    pub fn new(title: impl Into<String>, body: impl Into<String>, technical: impl Into<String>) -> Self {
+    pub fn new(
+        title: impl Into<String>,
+        body: impl Into<String>,
+        technical: impl Into<String>,
+    ) -> Self {
         Self {
             title: title.into(),
             body: body.into(),
@@ -55,7 +59,12 @@ pub fn log_technical_error(context: &str, detail: &str) {
 
 fn chalk_log_path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(appdata).join("Chalk").join("logs").join("chalk.log"))
+    Some(
+        PathBuf::from(appdata)
+            .join("Chalk")
+            .join("logs")
+            .join("chalk.log"),
+    )
 }
 
 fn chrono_like_timestamp() -> String {

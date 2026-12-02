@@ -7,32 +7,33 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::OnceLock;
 
-use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Ole::{OleInitialize, RegisterDragDrop, RevokeDragDrop, IDropTarget};
+use windows::Win32::System::Ole::{IDropTarget, OleInitialize, RegisterDragDrop, RevokeDragDrop};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW, PostMessageW,
-    RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, CS_HREDRAW,
-    CS_VREDRAW, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, SPI_SETWORKAREA,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_MOUSEACTIVATE, WM_NCCREATE, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    GWLP_USERDATA, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, LoadCursorW, MA_NOACTIVATE,
+    PostMessageW, RegisterClassExW, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_MOUSEACTIVATE,
+    WM_NCCREATE, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
+use windows::core::{PCWSTR, w};
 
 use crate::catalog::{self, ActionId, Tile};
 use crate::dpi::{dip_to_px, primary_monitor_dpi, px_to_dip, window_dpi};
 use crate::geometry::{
-    primary_work_area, puck_rect, puck_window_rect, thumb_window_rect, wheel_center_px,
-    wheel_window_rect, Corner, WHEEL_R0_DIP, WHEEL_R1_DIP,
+    Corner, WHEEL_R0_DIP, WHEEL_R1_DIP, primary_work_area, puck_rect, puck_window_rect,
+    thumb_window_rect, wheel_center_px, wheel_window_rect,
 };
 use crate::overlay::drop_target::DropTarget;
-use crate::overlay::fonts::{load_private_fonts, PrivateFonts};
-use crate::overlay::hit::{hit_test, Hit};
+use crate::overlay::fonts::{PrivateFonts, load_private_fonts};
+use crate::overlay::hit::{Hit, hit_test};
 use crate::overlay::paint::{D2DPainter, PuckState, WheelPaint, WheelText};
 use crate::overlay::thumb::load_thumbnail;
 
@@ -43,6 +44,25 @@ const WM_CHALK_SET_CORNER: u32 = WM_APP + 2;
 
 static CLASS_REGISTERED: OnceLock<Result<(), windows::core::Error>> = OnceLock::new();
 static OVERLAY_CLASS_REGISTERED: OnceLock<Result<(), windows::core::Error>> = OnceLock::new();
+
+pub fn post_puck_state(puck_hwnd_raw: isize, state: PuckState) {
+    if puck_hwnd_raw == 0 {
+        return;
+    }
+    let code = match state {
+        PuckState::Idle => 0usize,
+        PuckState::Live => 1usize,
+        PuckState::Error => 2usize,
+    };
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND(puck_hwnd_raw as *mut c_void)),
+            WM_CHALK_SET_PUCK,
+            WPARAM(code),
+            LPARAM(0),
+        );
+    }
+}
 
 struct PuckInner {
     corner: Corner,
@@ -120,6 +140,7 @@ pub struct DropOutcome {
     pub action: ActionId,
     pub paths: Vec<PathBuf>,
 }
+pub type DropHandler = Arc<dyn Fn(DropOutcome) + Send + Sync>;
 
 /// Native overlay windows plus the shared drag/drop state.
 ///
@@ -400,12 +421,18 @@ fn hover_of(session: &WheelSession, pt: POINT) -> Option<usize> {
         WHEEL_R0_DIP,
         WHEEL_R1_DIP,
     ) {
-        Hit::Tile(index) if session.tiles.get(index).is_some_and(|tile| tile.enabled) => Some(index),
+        Hit::Tile(index) if session.tiles.get(index).is_some_and(|tile| tile.enabled) => {
+            Some(index)
+        }
         _ => None,
     }
 }
 
-fn load_thumb_bitmap(painter: &D2DPainter, session: &WheelSession, dpi: u32) -> Option<ID2D1Bitmap> {
+fn load_thumb_bitmap(
+    painter: &D2DPainter,
+    session: &WheelSession,
+    dpi: u32,
+) -> Option<ID2D1Bitmap> {
     let path: &Path = session.paths.first()?;
     let target: windows::Win32::Graphics::Direct2D::ID2D1RenderTarget = painter.render_target();
     let (width, height) = thumb_bitmap_px(dpi);
@@ -413,10 +440,7 @@ fn load_thumb_bitmap(painter: &D2DPainter, session: &WheelSession, dpi: u32) -> 
 }
 
 fn thumb_bitmap_px(dpi: u32) -> (i32, i32) {
-    (
-        dip_to_px(96.0, dpi).max(1),
-        dip_to_px(72.0, dpi).max(1),
-    )
+    (dip_to_px(96.0, dpi).max(1), dip_to_px(72.0, dpi).max(1))
 }
 
 /// Handle to the native overlay windows managed by the UI thread.
@@ -440,7 +464,14 @@ unsafe impl Sync for Overlay {}
 
 impl Overlay {
     /// Creates the native layered puck, wheel, and thumb windows on the UI thread.
+    #[allow(dead_code)]
     pub fn create(corner: Corner) -> windows::core::Result<Self> {
+        Self::create_with_handler(corner, None)
+    }
+    pub fn create_with_handler(
+        corner: Corner,
+        handler: Option<DropHandler>,
+    ) -> windows::core::Result<Self> {
         unsafe {
             // Tauri/Tao already initializes OLE on the main thread; ignore RPC_E_CHANGED_MODE.
             let _ = OleInitialize(None);
@@ -556,8 +587,8 @@ impl Overlay {
             session: None,
         }));
 
-        let drop_puck = DropTarget::create(Rc::clone(&ui));
-        let drop_wheel = DropTarget::create(Rc::clone(&ui));
+        let drop_puck = DropTarget::create(Rc::clone(&ui), handler.clone());
+        let drop_wheel = DropTarget::create(Rc::clone(&ui), handler);
 
         unsafe {
             if let Err(err) = RegisterDragDrop(puck_hwnd, &drop_puck) {
@@ -581,6 +612,9 @@ impl Overlay {
     /// Returns the raw puck HWND.
     pub fn puck_hwnd(&self) -> HWND {
         HWND(self.puck_hwnd as *mut c_void)
+    }
+    pub fn puck_hwnd_raw(&self) -> isize {
+        self.puck_hwnd
     }
 
     /// Returns the raw wheel HWND.
@@ -865,9 +899,9 @@ unsafe extern "system" fn puck_wnd_proc(
 mod tests {
     use super::*;
     use windows::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject,
-        GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-        SRCCOPY,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
+        CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, ReleaseDC, SRCCOPY,
+        SelectObject,
     };
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SendMessageW};
 
@@ -998,11 +1032,20 @@ mod tests {
             };
 
             let mut bits: *mut c_void = std::ptr::null_mut();
-            let hbmp = CreateDIBSection(Some(screen), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+            let hbmp =
+                CreateDIBSection(Some(screen), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
             let old = SelectObject(mem, hbmp.into());
 
             let copied = BitBlt(
-                mem, 0, 0, width, height, Some(screen), rect.left, rect.top, SRCCOPY,
+                mem,
+                0,
+                0,
+                width,
+                height,
+                Some(screen),
+                rect.left,
+                rect.top,
+                SRCCOPY,
             )
             .is_ok();
             if !copied {
@@ -1100,11 +1143,7 @@ mod tests {
         let cursor = ring_point(center, 195.0, 190.0, dpi);
 
         let backdrop_rect = {
-            let wheel = wheel_window_rect(
-                center,
-                puck_rect(Corner::BottomRight, work, dpi),
-                dpi,
-            );
+            let wheel = wheel_window_rect(center, puck_rect(Corner::BottomRight, work, dpi), dpi);
             let thumb = thumb_window_rect(cursor, dpi);
             RECT {
                 left: wheel.left.min(thumb.left),
@@ -1133,8 +1172,7 @@ mod tests {
             bottom: wheel_rect.bottom.max(thumb_rect.bottom),
         };
 
-        let (width, height, rgba) =
-            capture_screen_rect(rect).expect("capture screen region");
+        let (width, height, rgba) = capture_screen_rect(rect).expect("capture screen region");
         let out_dir = Path::new("..").join("screenshots");
         std::fs::create_dir_all(&out_dir).unwrap();
         let out = out_dir.join("phase-2-wheel.png");

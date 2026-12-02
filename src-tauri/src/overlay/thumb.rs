@@ -9,22 +9,22 @@
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
 };
-use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap, ID2D1RenderTarget, D2D1_BITMAP_PROPERTIES,
-};
+use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_PROPERTIES, ID2D1Bitmap, ID2D1RenderTarget};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{DeleteObject, HPALETTE};
 use windows::Win32::Graphics::Imaging::{
-    IWICImagingFactory, CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapIgnoreAlpha, WICBitmapPaletteTypeCustom,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::UI::Shell::{
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
+};
+use windows::core::PCWSTR;
 
 /// Loads a shell thumbnail for `path` and wraps it in a Direct2D bitmap.
 ///
@@ -71,9 +71,8 @@ unsafe fn load_thumbnail_inner(
     .ok()?;
 
     let result = (|| -> windows::core::Result<ID2D1Bitmap> {
-        let wic: IWICImagingFactory = unsafe {
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
-        }?;
+        let wic: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }?;
         let source = unsafe {
             wic.CreateBitmapFromHBITMAP(hbitmap, HPALETTE::default(), WICBitmapIgnoreAlpha)
         }?;
@@ -96,9 +95,7 @@ unsafe fn load_thumbnail_inner(
             dpiX: 96.0,
             dpiY: 96.0,
         };
-        unsafe {
-            rt.CreateBitmapFromWicBitmap(&converter, Some(std::ptr::from_ref(&props)))
-        }
+        unsafe { rt.CreateBitmapFromWicBitmap(&converter, Some(std::ptr::from_ref(&props))) }
     })();
     if let Err(err) = &result {
         eprintln!("chalk: shell thumbnail decode failed for {path:?}: {err}");
