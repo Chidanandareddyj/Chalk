@@ -1,5 +1,6 @@
 //! FFmpeg / ffprobe sidecar with Win32 Job Object cancel. SPEC.md §9.2.
 
+use super::commit::JobCancellation;
 use super::{EngineError, cancelled_error, display_name, log_technical_error};
 use serde_json::Value;
 use std::ffi::{OsStr, OsString};
@@ -10,7 +11,6 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -258,10 +258,17 @@ pub fn probe(path: &Path) -> Result<ProbeInfo, EngineError> {
     })
 }
 
-/// Run ffmpeg writing to `part_path`, then rename to `final_path` on success.
+/// Run ffmpeg writing to `part_path`, then move it to `final_path` on success.
 ///
 /// Injects `-nostdin` and `-progress pipe:1`. Assigns the child to a Job Object and
 /// hands a [`JobHandle`] to `on_job_handle` so Cancel can kill it from another thread.
+///
+/// `part_path` must be a fresh name from [`super::commit::fresh_part_path`]
+/// and the args must name the muxer with `-f`, because `.part` has no
+/// extension ffmpeg can guess from. The final move goes through
+/// [`JobCancellation::commit_part_file`]: it never replaces an existing file at
+/// `final_path` and is serialized with Cancel. Nothing at `final_path` is ever
+/// deleted here. Returns the size of the new file.
 #[allow(clippy::too_many_arguments)]
 pub fn run_ffmpeg<F, R>(
     args: &[OsString],
@@ -269,17 +276,16 @@ pub fn run_ffmpeg<F, R>(
     part_path: &Path,
     final_path: &Path,
     total_duration_ms: Option<u64>,
-    cancel: &AtomicBool,
+    cancel: &JobCancellation,
     on_job_handle: R,
     mut on_progress: F,
-) -> Result<(), EngineError>
+) -> Result<u64, EngineError>
 where
     F: FnMut(Option<u8>),
     R: FnOnce(JobHandle),
 {
     let name = display_name(src_for_err);
-    if cancel.load(Ordering::Relaxed) {
-        cleanup_part(part_path);
+    if cancel.is_cancelled() {
         return Err(cancelled_error(src_for_err));
     }
 
@@ -288,11 +294,14 @@ where
     // Caller keeps a clone for Cancel; we keep one for local cancel checks.
     on_job_handle(job.clone());
 
-    if let Some(parent) = part_path.parent() {
-        let _ = fs::create_dir_all(parent);
+    if part_path.exists() {
+        // Never let `-y` overwrite a file we did not create.
+        return Err(EngineError::new(
+            format!("Couldn't write {}", display_name(final_path)),
+            "Something went wrong while saving the new file. Nothing was made.",
+            format!("part path already exists: {}", part_path.display()),
+        ));
     }
-    let _ = fs::remove_file(part_path);
-    let _ = fs::remove_file(final_path);
 
     let mut cmd = Command::new(&ffmpeg);
     cmd.creation_flags(CREATE_NO_WINDOW.0)
@@ -350,7 +359,7 @@ where
 
     let mut last_pct: Option<u8> = None;
     let status = loop {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.is_cancelled() {
             job.terminate();
             let _ = child.wait();
             cleanup_part(part_path);
@@ -401,7 +410,7 @@ where
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
 
-    if cancel.load(Ordering::Relaxed) {
+    if cancel.is_cancelled() {
         cleanup_part(part_path);
         return Err(cancelled_error(src_for_err));
     }
@@ -431,18 +440,23 @@ where
         let _ = file.sync_all();
     }
 
-    if let Err(e) = fs::rename(part_path, final_path) {
-        cleanup_part(part_path);
-        log_technical_error("ffmpeg/rename", &e.to_string());
-        return Err(EngineError::new(
-            format!("Couldn't write {}", display_name(final_path)),
-            "Something went wrong while saving the new file. Nothing was made.",
-            e.to_string(),
-        ));
-    }
+    let size = cancel
+        .commit_part_file(part_path, final_path)
+        .map_err(|e| {
+            cleanup_part(part_path);
+            if cancel.is_cancelled() {
+                return cancelled_error(src_for_err);
+            }
+            log_technical_error("ffmpeg/commit", &e);
+            EngineError::new(
+                format!("Couldn't write {}", display_name(final_path)),
+                "Something went wrong while saving the new file. Nothing was made.",
+                e,
+            )
+        })?;
 
     on_progress(Some(100));
-    Ok(())
+    Ok(size)
 }
 
 fn cleanup_part(part: &Path) {
@@ -576,9 +590,9 @@ mod tests {
         bytes.extend_from_slice(&[0u8; 32]);
         fs::write(&src, &bytes).unwrap();
 
-        let part = dir.join("intro-mp4.mp4.part");
         let final_path = dir.join("intro-mp4.mp4");
-        let cancel = AtomicBool::new(false);
+        let part = crate::engine::commit::fresh_part_path(&final_path);
+        let cancel = JobCancellation::new();
 
         // probe should fail with plain English
         let probe_err = probe(&src);
