@@ -33,3 +33,8 @@ Times are IST (UTC+5:30). Newest at the bottom.
 - **18:19** Merge/Join now look muted on a single file, and the caption says why. All four new wheels render in a test. New image format tests.
 - **18:20** Cards use border-box sizing. Progress, Done and Error were 36–38 px wider than the mockups and got clipped; recaptured the screenshots.
 - **18:25** Took the product name out of three error messages (AGENT rule). Rewrote HANDOFF.md and opened the PR.
+
+## 2 Dec 2026 - final Windows verification
+
+- **23:00** Final branch checks passed: cargo fmt --check, cargo clippy --all-targets -- -D warnings, cargo test (121/121), npm test (6/6), npm run build, and npm run tauri build. Updated NSIS current-user install succeeded over the existing Local\Chalk app as a standard user. Installed ffprobe launched; temp JPEG-to-AVIF (AV1) and h264_mf MP4 encode/probe checks passed. Installed app stayed alive for 30 seconds; process CPU-time sample was 0.00%, not a Task Manager reading. Isolated startup tests verified HKCU Run add/remove; original settings hash and Run state were restored. Computer Use native pipe remained unavailable, so desktop interactions were not verified; phase-8 screenshots are absent, and existing More screenshots are stale (17 actions vs current 19).
+- **23:03** Final handoff and PR notes updated with installed-app results, complete automated test outcomes, visual-audit gaps, and the still-unverified real-desktop checklist.
