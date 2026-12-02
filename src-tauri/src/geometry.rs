@@ -39,6 +39,30 @@ pub const PUCK_INSET_Y_DIP: f32 = 16.0;
 /// Padding around the puck for its drop shadow in DIPs.
 pub const PUCK_SHADOW_PAD_DIP: f32 = 20.0;
 
+/// Wheel inner hub-edge radius in DIPs (SPEC.md §4).
+pub const WHEEL_R0_DIP: f32 = 98.0;
+/// Wheel outer resting tile radius in DIPs (SPEC.md §4).
+pub const WHEEL_R1_DIP: f32 = 214.0;
+/// Wheel outer active tile radius in DIPs (SPEC.md §4).
+pub const WHEEL_R1_ACTIVE_DIP: f32 = 226.0;
+/// Angular half-gap on each side of a wheel tile in degrees (SPEC.md §4).
+pub const WHEEL_GAP_DEG: f32 = 2.0;
+
+const WHEEL_INSET_X_DIP: f32 = 260.0;
+const WHEEL_INSET_BOTTOM_DIP: f32 = 254.0;
+const WHEEL_INSET_TOP_DIP: f32 = 290.0;
+
+const WHEEL_SIDE_PAD_DIP: f32 = 260.0;
+const WHEEL_TOP_PAD_DIP: f32 = 292.0;
+const WHEEL_BOTTOM_PAD_DIP: f32 = 254.0;
+
+/// Offset of the drag thumbnail layered window relative to cursor (in DIPs).
+pub const THUMB_OFFSET_X_DIP: f32 = -134.0;
+pub const THUMB_OFFSET_Y_DIP: f32 = 2.0;
+/// Size of the drag thumbnail layered window in DIPs.
+pub const THUMB_WIN_W_DIP: f32 = 142.0;
+pub const THUMB_WIN_H_DIP: f32 = 134.0;
+
 /// Work area of the primary monitor, in physical pixels.
 ///
 /// Falls back to `SPI_GETWORKAREA`, then to a conservative 1920x1032 rect.
@@ -143,11 +167,70 @@ pub fn puck_window_rect(puck: RECT, dpi: u32) -> RECT {
 }
 
 /// Centre of `puck` in physical pixels.
-#[allow(dead_code)]
+#[allow(dead_code)] // Used by geometry tests and kept as a public layout helper.
 pub fn puck_center_px(puck: RECT) -> POINT {
     POINT {
         x: (puck.left + puck.right) / 2,
         y: (puck.top + puck.bottom) / 2,
+    }
+}
+
+/// Centre of the radial wheel in physical pixels, placed inward from `corner` so the
+/// full wheel + caption remain inside `work` (matching `mockups/wheel.png`).
+pub fn wheel_center_px(corner: Corner, work: RECT, dpi: u32) -> POINT {
+    let ix = dip_to_px(WHEEL_INSET_X_DIP, dpi);
+    let ib = dip_to_px(WHEEL_INSET_BOTTOM_DIP, dpi);
+    let it = dip_to_px(WHEEL_INSET_TOP_DIP, dpi);
+
+    let work_w = (work.right - work.left).max(1);
+    let work_h = (work.bottom - work.top).max(1);
+    let clamp_x = ix.min(work_w / 2);
+    let clamp_top = it.min(work_h / 2);
+    let clamp_bot = ib.min(work_h / 2);
+
+    let raw_x = match corner {
+        Corner::TopLeft | Corner::BottomLeft => work.left + ix,
+        Corner::TopRight | Corner::BottomRight => work.right - ix,
+    };
+    let raw_y = match corner {
+        Corner::TopLeft | Corner::TopRight => work.top + it,
+        Corner::BottomLeft | Corner::BottomRight => work.bottom - ib,
+    };
+
+    POINT {
+        x: raw_x.clamp(work.left + clamp_x, work.right - clamp_x),
+        y: raw_y.clamp(work.top + clamp_top, work.bottom - clamp_bot),
+    }
+}
+
+/// Bounding rect for `wheel_hwnd` in physical pixels.
+///
+/// Covers the wheel (`R1_active`), caption (`makes ...`), drop shadow, and the
+/// corner `puck` (with small padding) so cursor movement from puck to wheel stays
+/// inside the layered window.
+pub fn wheel_window_rect(wheel_center: POINT, puck: RECT, dpi: u32) -> RECT {
+    let side = dip_to_px(WHEEL_SIDE_PAD_DIP, dpi);
+    let top = dip_to_px(WHEEL_TOP_PAD_DIP, dpi);
+    let bottom = dip_to_px(WHEEL_BOTTOM_PAD_DIP, dpi);
+    let puck_pad = dip_to_px(8.0, dpi);
+
+    RECT {
+        left: (wheel_center.x - side).min(puck.left - puck_pad),
+        top: (wheel_center.y - top).min(puck.top - puck_pad),
+        right: (wheel_center.x + side).max(puck.right + puck_pad),
+        bottom: (wheel_center.y + bottom).max(puck.bottom + puck_pad),
+    }
+}
+
+/// Bounding rect for the click-through drag thumbnail window positioned down-left of `cursor`.
+pub fn thumb_window_rect(cursor: POINT, dpi: u32) -> RECT {
+    let left = cursor.x + dip_to_px(THUMB_OFFSET_X_DIP, dpi);
+    let top = cursor.y + dip_to_px(THUMB_OFFSET_Y_DIP, dpi);
+    RECT {
+        left,
+        top,
+        right: left + dip_to_px(THUMB_WIN_W_DIP, dpi),
+        bottom: top + dip_to_px(THUMB_WIN_H_DIP, dpi),
     }
 }
 
@@ -468,5 +551,40 @@ mod tests {
         let work = primary_work_area();
         assert!(work.right > work.left, "work area has no width: {work:?}");
         assert!(work.bottom > work.top, "work area has no height: {work:?}");
+    }
+
+    #[test]
+    fn wheel_center_matches_mockup_insets_at_96_dpi() {
+        // 1440x900 with 48px taskbar -> work = (0,0)-(1440,852) -> CX=1180, CY=598.
+        let mockup_work = RECT {
+            left: 0,
+            top: 0,
+            right: 1440,
+            bottom: 852,
+        };
+        assert_eq!(
+            wheel_center_px(Corner::BottomRight, mockup_work, 96),
+            POINT { x: 1180, y: 598 }
+        );
+    }
+
+    #[test]
+    fn wheel_window_rect_covers_wheel_caption_and_puck() {
+        let puck = puck_rect(Corner::BottomRight, WORK_96, 96);
+        let wc = wheel_center_px(Corner::BottomRight, WORK_96, 96);
+        let wr = wheel_window_rect(wc, puck, 96);
+        assert!(wr.left <= wc.x - 214);
+        assert!(wr.top <= wc.y - 280);
+        assert!(wr.right >= puck.right);
+        assert!(wr.bottom >= puck.bottom);
+    }
+
+    #[test]
+    fn thumb_window_rect_sits_down_left_of_cursor() {
+        let r = thumb_window_rect(POINT { x: 978, y: 540 }, 96);
+        assert!(r.left < 978);
+        assert!(r.top > 540);
+        assert_eq!(r.right - r.left, 142);
+        assert_eq!(r.bottom - r.top, 134);
     }
 }

@@ -1,34 +1,48 @@
-//! Native layered HWNDs for the corner puck (and wheel in Phase 2).
+//! Native layered HWNDs for the corner puck, radial wheel, and drag thumbnail.
 //!
 //! Created once on the UI thread at startup, hidden/repositioned without activation.
 //! See SPEC.md §3, §8.1, and §16.
 
+use std::cell::RefCell;
 use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::OnceLock;
 
-use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Ole::OleInitialize;
+use windows::Win32::System::Ole::{OleInitialize, RegisterDragDrop, RevokeDragDrop, IDropTarget};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW, PostMessageW,
     RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, CS_HREDRAW,
     CS_VREDRAW, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, SPI_SETWORKAREA,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SW_SHOWNOACTIVATE, WM_APP,
-    WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCCREATE,
-    WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_MOUSEACTIVATE, WM_NCCREATE, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::dpi::{primary_monitor_dpi, window_dpi};
-use crate::geometry::{primary_work_area, puck_rect, puck_window_rect, Corner};
-use crate::overlay::paint::{D2DPainter, PuckState};
+use crate::catalog::{self, ActionId, Tile};
+use crate::dpi::{dip_to_px, primary_monitor_dpi, px_to_dip, window_dpi};
+use crate::geometry::{
+    primary_work_area, puck_rect, puck_window_rect, thumb_window_rect, wheel_center_px,
+    wheel_window_rect, Corner, WHEEL_R0_DIP, WHEEL_R1_DIP,
+};
+use crate::overlay::drop_target::DropTarget;
+use crate::overlay::fonts::{load_private_fonts, PrivateFonts};
+use crate::overlay::hit::{hit_test, Hit};
+use crate::overlay::paint::{D2DPainter, PuckState, WheelPaint, WheelText};
+use crate::overlay::thumb::load_thumbnail;
 
-const PUCK_CLASS_NAME: windows::core::PCWSTR = w!("ChalkPuckWindow");
+const PUCK_CLASS_NAME: PCWSTR = w!("ChalkPuckWindow");
+const OVERLAY_CLASS_NAME: PCWSTR = w!("ChalkOverlayWindow");
 const WM_CHALK_SET_PUCK: u32 = WM_APP + 1;
 const WM_CHALK_SET_CORNER: u32 = WM_APP + 2;
 
 static CLASS_REGISTERED: OnceLock<Result<(), windows::core::Error>> = OnceLock::new();
+static OVERLAY_CLASS_REGISTERED: OnceLock<Result<(), windows::core::Error>> = OnceLock::new();
 
 struct PuckInner {
     corner: Corner,
@@ -75,16 +89,357 @@ impl PuckInner {
     }
 }
 
+/// One open drag: the file list, its wheel, and the current hover.
+struct WheelSession {
+    paths: Vec<PathBuf>,
+    tiles: Vec<Tile>,
+    hover: Option<usize>,
+    start_deg: f32,
+    dpi: u32,
+    /// Wheel centre in screen pixels.
+    center: POINT,
+    /// Wheel layered-window rect in screen pixels.
+    win_rect: RECT,
+    /// Drag-thumb layered-window rect in screen pixels.
+    thumb_rect: RECT,
+    source_label: String,
+    thumb: Option<ID2D1Bitmap>,
+}
+
+impl WheelSession {
+    fn caption(&self) -> String {
+        match self.hover {
+            Some(index) => catalog::caption(self.tiles[index].id, &self.paths),
+            None => String::new(),
+        }
+    }
+}
+
+/// The result of a successful drop on an enabled tile.
+pub struct DropOutcome {
+    pub action: ActionId,
+    pub paths: Vec<PathBuf>,
+}
+
+/// Native overlay windows plus the shared drag/drop state.
+///
+/// All methods run on the UI thread: OLE delivers `IDropTarget` callbacks on the
+/// thread that registered the target, which is the thread that created these
+/// HWNDs.
+pub struct WheelUi {
+    corner: Corner,
+    puck_hwnd: HWND,
+    wheel_hwnd: HWND,
+    thumb_hwnd: HWND,
+    painter: D2DPainter,
+    fonts: PrivateFonts,
+    text: WheelText,
+    session: Option<WheelSession>,
+}
+
+impl WheelUi {
+    fn set_puck(&self, state: PuckState) {
+        let code = match state {
+            PuckState::Idle => 0usize,
+            PuckState::Live => 1usize,
+            PuckState::Error => 2usize,
+        };
+        unsafe {
+            let _ = PostMessageW(
+                Some(self.puck_hwnd),
+                WM_CHALK_SET_PUCK,
+                WPARAM(code),
+                LPARAM(0),
+            );
+        }
+    }
+
+    fn hide_layers(&self) {
+        unsafe {
+            let _ = ShowWindow(self.thumb_hwnd, SW_HIDE);
+            let _ = ShowWindow(self.wheel_hwnd, SW_HIDE);
+        }
+    }
+
+    /// Starts a wheel if the drag is a single known kind. Returns `false` for an
+    /// unknown or mixed drag, which leaves the wheel hidden and the effect NONE.
+    pub fn drag_enter(&mut self, paths: Vec<PathBuf>, pt: POINT) -> bool {
+        if paths.is_empty() {
+            return false;
+        }
+        let Some(kind) = catalog::kind_of(&paths) else {
+            return false;
+        };
+
+        // The drag can move between the puck, wheel, and thumb HWNDs; they all
+        // share this session. Only rebuild when the file list actually changes.
+        if let Some(session) = self.session.as_ref()
+            && session.paths == paths
+        {
+            let hover = hover_of(session, pt);
+            let changed = session.hover != hover;
+            let dpi = session.dpi;
+            let thumb_rect = thumb_window_rect(pt, dpi);
+            if let Some(session) = self.session.as_mut() {
+                session.hover = hover;
+                session.thumb_rect = thumb_rect;
+            }
+            unsafe {
+                let _ = SetWindowPos(
+                    self.thumb_hwnd,
+                    None,
+                    thumb_rect.left,
+                    thumb_rect.top,
+                    thumb_rect.right - thumb_rect.left,
+                    thumb_rect.bottom - thumb_rect.top,
+                    SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER,
+                );
+            }
+            if changed {
+                self.repaint_wheel();
+            }
+            return true;
+        }
+
+        let dpi = window_dpi(self.wheel_hwnd);
+        let work = primary_work_area();
+        let puck = puck_rect(self.corner, work, dpi);
+        let center = wheel_center_px(self.corner, work, dpi);
+        let win_rect = wheel_window_rect(center, puck, dpi);
+        let tiles = catalog::wheel(kind, &paths);
+        let start_deg = catalog::wheel_start_deg(kind);
+        let source_label = paths
+            .first()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        let mut session = WheelSession {
+            paths,
+            tiles,
+            hover: None,
+            start_deg,
+            dpi,
+            center,
+            win_rect,
+            thumb_rect: thumb_window_rect(pt, dpi),
+            source_label,
+            thumb: None,
+        };
+        session.thumb = load_thumb_bitmap(&self.painter, &session, dpi);
+        session.hover = hover_of(&session, pt);
+
+        self.session = Some(session);
+
+        unsafe {
+            let _ = SetWindowPos(
+                self.wheel_hwnd,
+                Some(HWND_TOPMOST),
+                win_rect.left,
+                win_rect.top,
+                win_rect.right - win_rect.left,
+                win_rect.bottom - win_rect.top,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+            let thumb = &self.session.as_ref().expect("session").thumb_rect;
+            let _ = SetWindowPos(
+                self.thumb_hwnd,
+                None,
+                thumb.left,
+                thumb.top,
+                thumb.right - thumb.left,
+                thumb.bottom - thumb.top,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+        }
+
+        self.repaint_wheel();
+        self.repaint_thumb();
+
+        unsafe {
+            // Raise the hidden thumb above the wheel before showing it, so the
+            // first composited frame already has the drag ghost on top.
+            let _ = ShowWindow(self.wheel_hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                self.thumb_hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            let _ = ShowWindow(self.thumb_hwnd, SW_SHOWNOACTIVATE);
+        }
+
+        self.set_puck(PuckState::Live);
+        true
+    }
+
+    /// Updates the hover and thumb position. Returns whether the cursor is over
+    /// an enabled tile (the drop effect should be COPY).
+    pub fn drag_over(&mut self, pt: POINT) -> bool {
+        let Some(session) = self.session.as_ref() else {
+            return false;
+        };
+
+        let hover = hover_of(session, pt);
+        let changed = session.hover != hover;
+        let dpi = session.dpi;
+        let thumb_rect = thumb_window_rect(pt, dpi);
+
+        if let Some(session) = self.session.as_mut() {
+            session.hover = hover;
+            session.thumb_rect = thumb_rect;
+        }
+
+        unsafe {
+            let _ = SetWindowPos(
+                self.thumb_hwnd,
+                None,
+                thumb_rect.left,
+                thumb_rect.top,
+                thumb_rect.right - thumb_rect.left,
+                thumb_rect.bottom - thumb_rect.top,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER,
+            );
+        }
+
+        if changed {
+            self.repaint_wheel();
+        }
+
+        hover.is_some()
+    }
+
+    /// Hides everything and returns the puck to idle.
+    pub fn drag_leave(&mut self) {
+        if self.session.take().is_some() {
+            self.hide_layers();
+            self.set_puck(PuckState::Idle);
+        }
+    }
+
+    /// Resolves the drop against the fresh path list and hides the wheel.
+    pub fn finish_drop(&mut self, paths: Vec<PathBuf>, pt: POINT) -> Option<DropOutcome> {
+        let session = self.session.take();
+        self.hide_layers();
+        self.set_puck(PuckState::Idle);
+
+        let session = session?;
+        let hover = hover_of(&session, pt)?;
+        let tile = session.tiles.get(hover)?;
+        let paths = if paths.is_empty() {
+            session.paths
+        } else {
+            paths
+        };
+
+        Some(DropOutcome {
+            action: tile.id,
+            paths,
+        })
+    }
+
+    fn repaint_wheel(&self) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let caption = session.caption();
+        let paint = WheelPaint {
+            tiles: &session.tiles,
+            hover: session.hover,
+            start_deg: session.start_deg,
+            caption: &caption,
+        };
+
+        if let Err(err) = self.painter.paint_wheel_window(
+            self.wheel_hwnd,
+            session.win_rect,
+            session.center,
+            session.dpi,
+            &self.text,
+            &self.fonts,
+            &paint,
+        ) {
+            eprintln!("chalk: failed to paint wheel: {err}");
+        }
+    }
+
+    fn repaint_thumb(&self) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+
+        if let Err(err) = self.painter.paint_thumb_window(
+            self.thumb_hwnd,
+            session.thumb_rect,
+            session.dpi,
+            &self.text,
+            &self.fonts,
+            session.thumb.as_ref(),
+            &session.source_label,
+        ) {
+            eprintln!("chalk: failed to paint drag thumb: {err}");
+        }
+    }
+}
+
+/// Maps a screen point onto the wheel and returns the enabled tile under it.
+fn hover_of(session: &WheelSession, pt: POINT) -> Option<usize> {
+    let x = px_to_dip(pt.x - session.center.x, session.dpi);
+    let y = px_to_dip(pt.y - session.center.y, session.dpi);
+
+    match hit_test(
+        x,
+        y,
+        0.0,
+        0.0,
+        session.tiles.len(),
+        session.start_deg,
+        WHEEL_R0_DIP,
+        WHEEL_R1_DIP,
+    ) {
+        Hit::Tile(index) if session.tiles.get(index).is_some_and(|tile| tile.enabled) => Some(index),
+        _ => None,
+    }
+}
+
+fn load_thumb_bitmap(painter: &D2DPainter, session: &WheelSession, dpi: u32) -> Option<ID2D1Bitmap> {
+    let path: &Path = session.paths.first()?;
+    let target: windows::Win32::Graphics::Direct2D::ID2D1RenderTarget = painter.render_target();
+    let (width, height) = thumb_bitmap_px(dpi);
+    load_thumbnail(&target, path, width, height)
+}
+
+fn thumb_bitmap_px(dpi: u32) -> (i32, i32) {
+    (
+        dip_to_px(96.0, dpi).max(1),
+        dip_to_px(72.0, dpi).max(1),
+    )
+}
+
 /// Handle to the native overlay windows managed by the UI thread.
 pub struct Overlay {
     puck_hwnd: isize,
+    wheel_hwnd: isize,
+    thumb_hwnd: isize,
+    /// Owns the wheel session for the lifetime of the overlay and backs the
+    /// test/demo hooks. Only read from the UI thread.
+    #[allow(dead_code)]
+    ui: Rc<RefCell<WheelUi>>,
+    _drop_puck: IDropTarget,
+    _drop_wheel: IDropTarget,
 }
 
+// `Overlay` is created on, and only touched from, Tauri's UI thread. These
+// marker impls satisfy `AppState`'s `Send + Sync` bound; no method may be
+// called from another thread.
 unsafe impl Send for Overlay {}
 unsafe impl Sync for Overlay {}
 
 impl Overlay {
-    /// Creates the native layered puck window on the UI thread and shows it without activating.
+    /// Creates the native layered puck, wheel, and thumb windows on the UI thread.
     pub fn create(corner: Corner) -> windows::core::Result<Self> {
         unsafe {
             // Tauri/Tao already initializes OLE on the main thread; ignore RPC_E_CHANGED_MODE.
@@ -92,6 +447,7 @@ impl Overlay {
         }
 
         register_puck_class()?;
+        register_overlay_class()?;
 
         let dpi = primary_monitor_dpi();
         let work = primary_work_area();
@@ -109,7 +465,7 @@ impl Overlay {
         let raw_inner = Box::into_raw(inner);
 
         let hinstance = unsafe { GetModuleHandleW(None)? };
-        let hwnd = unsafe {
+        let puck_hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                 PUCK_CLASS_NAME,
@@ -126,7 +482,7 @@ impl Overlay {
             )
         };
 
-        let hwnd = match hwnd {
+        let puck_hwnd = match puck_hwnd {
             Ok(h) => h,
             Err(err) => {
                 // Reclaim allocation if CreateWindowExW failed before WM_NCCREATE.
@@ -138,20 +494,20 @@ impl Overlay {
         };
 
         // Re-query the actual window DPI once created on the target monitor.
-        let actual_dpi = window_dpi(hwnd);
+        let actual_dpi = window_dpi(puck_hwnd);
         if actual_dpi != dpi {
             unsafe {
-                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PuckInner;
+                let ptr = GetWindowLongPtrW(puck_hwnd, GWLP_USERDATA) as *mut PuckInner;
                 if let Some(inner_ref) = ptr.as_mut() {
-                    inner_ref.relayout_and_paint(hwnd, actual_dpi);
+                    inner_ref.relayout_and_paint(puck_hwnd, actual_dpi);
                 }
             }
         } else {
             unsafe {
-                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const PuckInner;
+                let ptr = GetWindowLongPtrW(puck_hwnd, GWLP_USERDATA) as *const PuckInner;
                 if let Some(inner_ref) = ptr.as_ref() {
                     inner_ref.painter.paint_puck_window(
-                        hwnd,
+                        puck_hwnd,
                         inner_ref.win_rect,
                         inner_ref.state,
                         inner_ref.dpi,
@@ -161,9 +517,9 @@ impl Overlay {
         }
 
         unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = ShowWindow(puck_hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(
-                hwnd,
+                puck_hwnd,
                 Some(HWND_TOPMOST),
                 0,
                 0,
@@ -173,14 +529,70 @@ impl Overlay {
             );
         }
 
+        // Thumb first, wheel second: the wheel is above the click-through thumb.
+        let thumb_hwnd = create_layered_hwnd(
+            OVERLAY_CLASS_NAME,
+            w!("Chalk Drag Thumb"),
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            &hinstance,
+        )?;
+        let wheel_hwnd = create_layered_hwnd(
+            OVERLAY_CLASS_NAME,
+            w!("Chalk Wheel"),
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            &hinstance,
+        )?;
+
+        let fonts = load_private_fonts()?;
+        let text = WheelText::new(&fonts)?;
+        let ui = Rc::new(RefCell::new(WheelUi {
+            corner,
+            puck_hwnd,
+            wheel_hwnd,
+            thumb_hwnd,
+            painter: D2DPainter::new()?,
+            fonts,
+            text,
+            session: None,
+        }));
+
+        let drop_puck = DropTarget::create(Rc::clone(&ui));
+        let drop_wheel = DropTarget::create(Rc::clone(&ui));
+
+        unsafe {
+            if let Err(err) = RegisterDragDrop(puck_hwnd, &drop_puck) {
+                eprintln!("chalk: RegisterDragDrop(puck) failed: {err}");
+            }
+            if let Err(err) = RegisterDragDrop(wheel_hwnd, &drop_wheel) {
+                eprintln!("chalk: RegisterDragDrop(wheel) failed: {err}");
+            }
+        }
+
         Ok(Self {
-            puck_hwnd: hwnd.0 as isize,
+            puck_hwnd: puck_hwnd.0 as isize,
+            wheel_hwnd: wheel_hwnd.0 as isize,
+            thumb_hwnd: thumb_hwnd.0 as isize,
+            ui,
+            _drop_puck: drop_puck,
+            _drop_wheel: drop_wheel,
         })
     }
 
     /// Returns the raw puck HWND.
     pub fn puck_hwnd(&self) -> HWND {
         HWND(self.puck_hwnd as *mut c_void)
+    }
+
+    /// Returns the raw wheel HWND.
+    #[allow(dead_code)]
+    pub fn wheel_hwnd(&self) -> HWND {
+        HWND(self.wheel_hwnd as *mut c_void)
+    }
+
+    /// Returns the raw drag-thumb HWND.
+    #[allow(dead_code)]
+    pub fn thumb_hwnd(&self) -> HWND {
+        HWND(self.thumb_hwnd as *mut c_void)
     }
 
     /// Updates the puck visual state (`Idle`, `Live`, `Error`).
@@ -222,12 +634,69 @@ impl Overlay {
 
     /// Destroys the native overlay windows. Call from the UI thread on shutdown.
     pub fn destroy_all(&self) {
-        let hwnd = self.puck_hwnd();
-        if !hwnd.is_invalid() {
-            unsafe {
-                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
+        unsafe {
+            let _ = RevokeDragDrop(self.puck_hwnd());
+            let _ = RevokeDragDrop(self.wheel_hwnd());
+            let _ = DestroyWindow(self.thumb_hwnd());
+            let _ = DestroyWindow(self.wheel_hwnd());
+            let _ = PostMessageW(Some(self.puck_hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
+    }
+
+    /// Test/demo hook: opens the image wheel for `paths` with `cursor` as the drag point.
+    #[cfg(test)]
+    pub fn show_demo_wheel(&self, paths: Vec<PathBuf>, cursor: POINT) {
+        if let Ok(mut ui) = self.ui.try_borrow_mut() {
+            let _ = ui.drag_enter(paths, cursor);
+            let _ = ui.drag_over(cursor);
+        }
+    }
+
+    /// Test hook: hit-test without dropping.
+    #[cfg(test)]
+    pub fn demo_drag_over(&self, pt: POINT) -> bool {
+        self.ui
+            .try_borrow_mut()
+            .map(|mut ui| ui.drag_over(pt))
+            .unwrap_or(false)
+    }
+
+    /// Test hook: resolve a drop at `pt` using the last `DragEnter` paths.
+    #[cfg(test)]
+    pub fn demo_drop_at(&self, pt: POINT) -> Option<DropOutcome> {
+        self.ui.try_borrow_mut().ok()?.finish_drop(Vec::new(), pt)
+    }
+
+    /// Test hook: cancel the drag.
+    #[cfg(test)]
+    pub fn demo_drag_leave(&self) {
+        if let Ok(mut ui) = self.ui.try_borrow_mut() {
+            ui.drag_leave();
+        }
+    }
+}
+
+fn create_layered_hwnd(
+    class_name: PCWSTR,
+    title: PCWSTR,
+    ex_style: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE,
+    hinstance: &windows::Win32::Foundation::HMODULE,
+) -> windows::core::Result<HWND> {
+    unsafe {
+        CreateWindowExW(
+            ex_style,
+            class_name,
+            title,
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some((*hinstance).into()),
+            None,
+        )
     }
 }
 
@@ -255,6 +724,51 @@ fn register_puck_class() -> windows::core::Result<()> {
         Ok(())
     });
     res.clone()
+}
+
+fn register_overlay_class() -> windows::core::Result<()> {
+    let res = OVERLAY_CLASS_REGISTERED.get_or_init(|| unsafe {
+        let hinstance = GetModuleHandleW(None)?;
+        let cursor = LoadCursorW(None, IDC_ARROW)?;
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(overlay_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance.into(),
+            hIcon: Default::default(),
+            hCursor: cursor,
+            hbrBackground: Default::default(),
+            lpszMenuName: windows::core::PCWSTR::null(),
+            lpszClassName: OVERLAY_CLASS_NAME,
+            hIconSm: Default::default(),
+        };
+        if RegisterClassExW(&wc) == 0 {
+            return Err(windows::core::Error::from_win32());
+        }
+        Ok(())
+    });
+    res.clone()
+}
+
+unsafe extern "system" fn overlay_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_ERASEBKGND => LRESULT(1),
+            WM_CLOSE => {
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
 }
 
 unsafe extern "system" fn puck_wnd_proc(
@@ -350,7 +864,62 @@ unsafe extern "system" fn puck_wnd_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject,
+        GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        SRCCOPY,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SendMessageW};
+
+    unsafe extern "system" fn backdrop_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    /// Puts an opaque, desktop-coloured window behind the overlay so the saved
+    /// screenshot is readable instead of picking up whatever happens to be on
+    /// screen. Test-only; production never creates this window.
+    fn create_screenshot_backdrop(rect: RECT) -> Option<HWND> {
+        use windows::Win32::Foundation::COLORREF;
+
+        unsafe {
+            let hinstance = GetModuleHandleW(None).ok()?;
+            let brush = CreateSolidBrush(COLORREF(0x00181A14));
+            let class_name = w!("ChalkScreenshotBackdrop");
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(backdrop_wnd_proc),
+                hInstance: hinstance.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                hbrBackground: brush,
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            let _ = RegisterClassExW(&wc);
+            let hwnd = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class_name,
+                w!(""),
+                WS_POPUP,
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                None,
+                None,
+                Some(hinstance.into()),
+                None,
+            )
+            .ok()?;
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            Some(hwnd)
+        }
+    }
 
     #[test]
     fn puck_repositions_and_resizes_on_dpi_and_display_change() {
@@ -398,5 +967,252 @@ mod tests {
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
+    }
+
+    fn capture_screen_rect(rect: RECT) -> Option<(u32, u32, Vec<u8>)> {
+        let width = (rect.right - rect.left).max(1);
+        let height = (rect.bottom - rect.top).max(1);
+
+        unsafe {
+            let screen = GetDC(None);
+            if screen.is_invalid() {
+                return None;
+            }
+            let mem = CreateCompatibleDC(Some(screen));
+            if mem.is_invalid() {
+                ReleaseDC(None, screen);
+                return None;
+            }
+
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let hbmp = CreateDIBSection(Some(screen), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+            let old = SelectObject(mem, hbmp.into());
+
+            let copied = BitBlt(
+                mem, 0, 0, width, height, Some(screen), rect.left, rect.top, SRCCOPY,
+            )
+            .is_ok();
+            if !copied {
+                SelectObject(mem, old);
+                let _ = DeleteObject(hbmp.into());
+                let _ = DeleteDC(mem);
+                ReleaseDC(None, screen);
+                return None;
+            }
+
+            let mut rgba = vec![0u8; (width * height * 4) as usize];
+            let src = std::slice::from_raw_parts(bits as *const u8, rgba.len());
+            for i in (0..rgba.len()).step_by(4) {
+                rgba[i] = src[i + 2];
+                rgba[i + 1] = src[i + 1];
+                rgba[i + 2] = src[i];
+                rgba[i + 3] = 255;
+            }
+
+            SelectObject(mem, old);
+            let _ = DeleteObject(hbmp.into());
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, screen);
+
+            Some((width as u32, height as u32, rgba))
+        }
+    }
+
+    #[test]
+    fn saves_phase_2_wheel_screenshot() {
+        let dir = std::env::temp_dir().join(format!("chalk-wheel-shot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // A small landscape sample so the drag ghost reads like a photo.
+        let photo = dir.join("photo.png");
+        {
+            const W: u32 = 160;
+            const H: u32 = 120;
+            let mut pixels = Vec::with_capacity((W * H * 3) as usize);
+            for y in 0..H {
+                for x in 0..W {
+                    let px = if y < 72 {
+                        let t = y as f32 / 72.0;
+                        let mut sky = [
+                            (52.0 + (228.0 - 52.0) * t) as u8,
+                            (72.0 + (174.0 - 72.0) * t) as u8,
+                            (104.0 + (142.0 - 104.0) * t) as u8,
+                        ];
+                        let dx = x as f32 - 118.0;
+                        let dy = y as f32 - 34.0;
+                        if dx * dx + dy * dy < 13.0 * 13.0 {
+                            sky = [250, 226, 150];
+                        } else if (34..=72).contains(&y)
+                            && (x as f32 - 58.0).abs() < (y - 34) as f32 * 0.85
+                        {
+                            sky = if y < 44 {
+                                [232, 232, 220]
+                            } else {
+                                [55, 72, 80]
+                            };
+                        } else if (46..=72).contains(&y)
+                            && (x as f32 - 116.0).abs() < (y - 46) as f32 * 1.05
+                        {
+                            sky = [44, 60, 66];
+                        }
+                        sky
+                    } else if y < 96 {
+                        let t = (y - 72) as f32 / 24.0;
+                        [
+                            (48.0 - 18.0 * t) as u8,
+                            (74.0 - 26.0 * t) as u8,
+                            (92.0 - 30.0 * t) as u8,
+                        ]
+                    } else {
+                        [36, 48, 42]
+                    };
+                    pixels.extend_from_slice(&px);
+                }
+            }
+
+            let file = std::fs::File::create(&photo).unwrap();
+            let mut encoder = png::Encoder::new(file, W, H);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&pixels).unwrap();
+        }
+
+        let dpi = primary_monitor_dpi();
+        let work = primary_work_area();
+        let center = wheel_center_px(Corner::BottomRight, work, dpi);
+        // The mockup drops near the outer edge of 100 KB (about 195°, r≈190),
+        // which keeps the drag thumb clear of the label.
+        let cursor = ring_point(center, 195.0, 190.0, dpi);
+
+        let backdrop_rect = {
+            let wheel = wheel_window_rect(
+                center,
+                puck_rect(Corner::BottomRight, work, dpi),
+                dpi,
+            );
+            let thumb = thumb_window_rect(cursor, dpi);
+            RECT {
+                left: wheel.left.min(thumb.left),
+                top: wheel.top.min(thumb.top),
+                right: wheel.right.max(thumb.right),
+                bottom: wheel.bottom.max(thumb.bottom),
+            }
+        };
+        let backdrop = create_screenshot_backdrop(backdrop_rect);
+
+        let overlay = Overlay::create(Corner::BottomRight).expect("create overlay");
+        overlay.show_demo_wheel(vec![photo.clone()], cursor);
+        // Let DWM composite the freshly raised thumb before capturing the screen.
+        std::thread::sleep(std::time::Duration::from_millis(120));
+
+        let mut wheel_rect = RECT::default();
+        let mut thumb_rect = RECT::default();
+        unsafe {
+            GetWindowRect(overlay.wheel_hwnd(), &mut wheel_rect).expect("wheel rect");
+            GetWindowRect(overlay.thumb_hwnd(), &mut thumb_rect).expect("thumb rect");
+        }
+        let rect = RECT {
+            left: wheel_rect.left.min(thumb_rect.left),
+            top: wheel_rect.top.min(thumb_rect.top),
+            right: wheel_rect.right.max(thumb_rect.right),
+            bottom: wheel_rect.bottom.max(thumb_rect.bottom),
+        };
+
+        let (width, height, rgba) =
+            capture_screen_rect(rect).expect("capture screen region");
+        let out_dir = Path::new("..").join("screenshots");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let out = out_dir.join("phase-2-wheel.png");
+        {
+            let file = std::fs::File::create(&out).unwrap();
+            let mut encoder = png::Encoder::new(file, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&rgba).unwrap();
+        }
+        eprintln!("chalk: wrote {}", out.display());
+
+        overlay.destroy_all();
+        if let Some(hwnd) = backdrop {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn ring_point(center: POINT, deg: f32, r_dip: f32, dpi: u32) -> POINT {
+        let radians = deg.to_radians();
+        POINT {
+            x: center.x + dip_to_px(r_dip * radians.cos(), dpi),
+            y: center.y + dip_to_px(r_dip * radians.sin(), dpi),
+        }
+    }
+
+    #[test]
+    fn drop_effects_follow_enabled_tiles_and_hub() {
+        let overlay = Overlay::create(Corner::BottomRight).expect("create overlay");
+        let dpi = primary_monitor_dpi();
+        let work = primary_work_area();
+        let center = wheel_center_px(Corner::BottomRight, work, dpi);
+        let photo = vec![PathBuf::from("photo.png")];
+
+        // 100 KB sits at 9 o'clock and must resolve to ImageFit100Kb.
+        let hundred_kb = ring_point(center, 180.0, 150.0, dpi);
+        overlay.show_demo_wheel(photo.clone(), hundred_kb);
+        assert!(overlay.demo_drag_over(hundred_kb));
+        let outcome = overlay.demo_drop_at(hundred_kb).expect("drop on 100 KB");
+        assert_eq!(outcome.action, ActionId::ImageFit100Kb);
+        assert_eq!(outcome.paths, photo);
+
+        // The hub is inert: no effect and no action.
+        overlay.show_demo_wheel(photo.clone(), center);
+        assert!(!overlay.demo_drag_over(center));
+        assert!(overlay.demo_drop_at(center).is_none());
+
+        // Halfway between JPG and PDF is a gap.
+        let gap = ring_point(center, -67.5, 150.0, dpi);
+        overlay.show_demo_wheel(photo, gap);
+        assert!(!overlay.demo_drag_over(gap));
+        assert!(overlay.demo_drop_at(gap).is_none());
+
+        overlay.destroy_all();
+    }
+
+    #[test]
+    fn disabled_merge_is_muted_and_cancels_drop() {
+        let overlay = Overlay::create(Corner::BottomRight).expect("create overlay");
+        let dpi = primary_monitor_dpi();
+        let work = primary_work_area();
+        let center = wheel_center_px(Corner::BottomRight, work, dpi);
+
+        // Word wheel tile 5 (Merge) sits at 135° and is disabled for one PDF.
+        let merge = ring_point(center, 135.0, 150.0, dpi);
+        overlay.show_demo_wheel(vec![PathBuf::from("resume.pdf")], merge);
+        assert!(!overlay.demo_drag_over(merge));
+        assert!(overlay.demo_drop_at(merge).is_none());
+
+        // Cancel via DragLeave clears the session.
+        overlay.show_demo_wheel(vec![PathBuf::from("resume.pdf")], merge);
+        overlay.demo_drag_leave();
+        assert!(overlay.demo_drop_at(merge).is_none());
+
+        overlay.destroy_all();
     }
 }

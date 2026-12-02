@@ -1,33 +1,57 @@
 # Handoff
 
-Phase 1 is done. Do not start Phase 2 until the owner says so.
+Phase 2 is done. Do not start Phase 3 until the owner says so.
 
 ## Now
 
-Phase 1 complete: native layered Direct2D corner puck (`ChalkPuckWindow`) at bottom-right above the taskbar, DPI/display-change repositioning, and real 8-dash Chalk tray/app icons.
+Phase 2 complete: native `IDropTarget` on the puck and wheel, the image radial wheel from `mockups/wheel.png`, hover lift/yellow highlight, Fraunces caption, a shell-backed drag thumbnail, and drop logging. No conversion or card window yet.
 
 ## Works
 
-- **Native layered puck (`src-tauri/src/overlay/window.rs`, `paint.rs`):**
-  - Created at startup on the UI thread (`WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED`, `WS_POPUP`, `ex = 0x08080088`, `vis = True`, no taskbar button, `WM_MOUSEACTIVATE` -> `MA_NOACTIVATE`).
-  - Direct2D `ID2D1DCRenderTarget` + 32-bit premultiplied DIB + `UpdateLayeredWindow`. Draws the 66×66 DIP slate (`#1A2421`) disc, `#0F1614` 1px border, subtle inner top highlight / bottom shade, soft drop shadow (within 20 DIP transparent padding -> `106×106` DIP window), and the 8-dash Chalk mark (`#EEE9DA` + thicker `#F4D35E` yellow dash at 180° left + center dot).
-  - Positioned in the primary monitor work area (`rcWork`), inset 24 DIP from right and 16 DIP from bottom (above the taskbar, clear of the Show desktop strip). Verified on `1366×768` (`rcWork = (0,0)-(1366,720)` at 96 DPI): window rect `(1256,618)-(1362,724)` -> visual 66×66 puck at `(1276,638)-(1342,704)`.
-  - Handles `WM_DPICHANGED`, `WM_DISPLAYCHANGE`, and `WM_SETTINGCHANGE` (`SPI_SETWORKAREA`) to reposition and repaint automatically. Also supports `Overlay::set_puck` and `Overlay::set_corner`.
-- **DPI & geometry (`src-tauri/src/dpi.rs`, `geometry.rs`):**
-  - `dip_to_px`, `px_to_dip`, `window_dpi`, `primary_monitor_dpi`, `primary_work_area`, `puck_rect`, `puck_window_rect`, `puck_center_px`, `Corner`.
-- **Tray & app icons (`src-tauri/icons/`, `tray.rs`, `scripts/gen_icons.py`):**
-  - Replaced placeholder Tauri icons (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.png`, `icon.ico`) with the 8-dash Chalk mark on the `#1A2421` slate disc.
-  - `tray.rs` embeds `icons/32x32.png` directly via `include_image!("icons/32x32.png")`.
-- **Checks:**
-  - `cargo test`: **31 passed, 0 failed** (including `puck_repositions_and_resizes_on_dpi_and_display_change` verifying 150% / 144 DPI `159×159` and `WM_DISPLAYCHANGE` restore, plus 96/144 DPI geometry tests for all 4 corners).
+- **Drop path (`src-tauri/src/overlay/drop_target.rs`, `window.rs`):**
+  - `RegisterDragDrop` on the puck and wheel HWNDs; `RevokeDragDrop` on shutdown.
+  - `DragEnter` reads `CF_HDROP` (falling back to `FileNameW`) only; never reads image/video bytes and never touches WebView2/JS/IPC.
+  - `DragEnter` detects the file kind with `catalog::kind_of`; unknown or mixed drags stay hidden with `DROPEFFECT_NONE`.
+  - `DragOver` converts the screen point to DIPs, hit-tests the wheel, repaints on hover change, and moves the thumbnail every message. Effect is `COPY` only over an enabled tile; `NONE` on hub, gap, or disabled tile.
+  - `DragLeave` hides the wheel and thumbnail and returns the puck to idle. Esc is left to Explorer.
+  - `Drop` re-reads the path list (never trusts a stale list), resolves the tile, logs `chalk: drop action <Action> on N file(s): ...`, and hides. Hub/gap/disabled drops do nothing.
+  - All callbacks run on the UI thread. `Rc<RefCell<WheelUi>>` is used deliberately instead of `Arc<Mutex<_>>`; OLE calls the target on the STA that registered it.
+- **Wheel (`src-tauri/src/overlay/paint.rs`, `catalog.rs`, `geometry.rs`, `hit.rs`):**
+  - Image wheel: JPG, PDF, WebP, Compress, More, 1 MB, 100 KB, 50 KB at 45° each, starting at 12 o'clock so 100 KB lands at 9 o'clock as in the mockup.
+  - Resting radius 214 DIP, active radius 226 DIP, inner radius 98 DIP, 2° half-gap. Hover tile fills `#F4D35E`, text goes slate, label shifts 4 DIP outward.
+  - Dashed chalk guide near the outer edge on resting tiles; hub disc + dashed inner ring + 60 DIP Chalk mark with the yellow dash at 180°.
+  - Caption uses Fraunces italic 21 in yellow plus the hand-drawn underline. Active caption is `makes photo-100kb.jpg`.
+  - More is labelled `All actions` (not `All 61`).
+  - Hit-test uses the resting `WHEEL_R1_DIP` so the grown active tile does not steal the neighbouring hover.
+  - Unit tests cover 8-tile and 6-tile wheels, gaps, hub, outside radius, tile mapping, catalog captions, naming, geometry, and the 150% DPI puck layout.
+- **Drag thumbnail (`src-tauri/src/overlay/thumb.rs`, `paint.rs`):**
+  - `IShellItemImageFactory::GetImage` gets the same shell thumbnail Explorer caches, decoded through WIC into a D2D bitmap.
+  - Painted as a 6°-rotated 96×72 DIP card with a 3 DIP chalk border, soft shadow, yellow `+` badge, and a `Space Mono` filename tag beneath it.
+  - Thumb HWND is `WS_EX_TRANSPARENT` and is *not* a drop target; the wheel underneath handles the drag. The wheel window covers the puck so moving from the puck to the wheel never crosses a dead gap.
+- **Fonts (`src-tauri/src/overlay/fonts.rs`):**
+  - DirectWrite private collection loaded from the bundled Fraunces, Atkinson Hyperlegible, and Space Mono files, with the `Fraunces` → `Fraunces 9pt` alias.
+  - Fraunces italic is used only for `makes ...`; UI labels are Atkinson; sizes and sublabels are Space Mono.
+- **Puck (unchanged Phase 1 behaviour):**
+  - Direct2D `ID2D1DCRenderTarget` + premultiplied DIB + `UpdateLayeredWindow`; idle/live/error states via `WM_CHALK_SET_PUCK`.
+  - `WM_DPICHANGED`, `WM_DISPLAYCHANGE`, and `WM_SETTINGCHANGE` still reposition/reflow the puck.
+- **Checks run at the end of this phase:**
+  - `cargo test`: **62 passed, 0 failed**.
   - `cargo clippy --all-targets -- -D warnings`: **0 warnings**.
-  - `cargo build` and `npm run build`: **pass**.
+  - `cargo build`: **pass**.
+  - `npm run build`: unchanged from Phase 1; no frontend source changed in Phase 2.
 
 ## Does not work / limitations
 
-- No `IDropTarget`, no radial wheel, no cards, no file conversion yet (Phase 2+).
-- `src-tauri/icons/icon.icns` and the unused Store/Square logo PNGs remain stock Tauri placeholders; Windows `.ico` and PNG icons are updated.
-- Full-desktop screenshot vs `mockups/idle.png` could not be captured from this automated harness because `run_command` executes in an isolated `exebox` desktop (`WinSta0\exebox-...`) where `CopyFromScreen` fails (`The handle is invalid`) and the interactive Explorer taskbar is absent. The rendered `ChalkPuckWindow` itself was captured via `PrintWindow` (`screenshots/phase-1-puck.png`) and verified against `rcWork` coordinates. Run `npm run tauri dev` on the interactive desktop to inspect it live above the real taskbar and verify the Show desktop strip.
+- **No conversion yet.** A drop logs the action and hides the wheel; no output file is written. That is Phase 3.
+- **No real Explorer drag was automated in this harness.** The native target is registered and the wheel/drop paths are exercised by in-process hooks and unit tests, but the DoD still needs one manual drag of `photo.png` from Explorer on the interactive desktop.
+- **Wheel centre differs from the SPEC §4 sentence.** The SPEC says the wheel centre is the puck centre; the mockup shows it inset inward so the caption and full ring fit on screen. Implemented per the mockup: wheel centre at `work.right - 260 DIP`, `work.bottom - 254 DIP`; confirmed against `mockups/wheel.png` (1440×900, 48 px taskbar → 1180, 598).
+- **Thumbnail is loaded synchronously on DragEnter.** A large/network/slow file could briefly stall the drag thread while the shell renders the thumbnail. Acceptable for Phase 2; move it behind a tiny cache or an async prewarm if it shows up in Phase 3.
+- **More does not open a panel yet.** Dropping on More logs `More`; the panel is Phase 6. Other enabled tiles log their action too, by design until Phase 3.
+- **Drop effect on an inert drop.** `DragOver` returns `DROPEFFECT_NONE` for hub/gap/disabled, so Explorer normally never calls `Drop` there. If it does, the wheel hides with no action and the effect stays `NONE` (not `COPY` as the step-5 shorthand in §8.2 could be read).
+- **No grain/turbulence.** Solid slate/board fills plus dashes match geometry, colours, and fonts; the SVG grain is still optional.
+- **No mid-drag display-change reflow.** The puck keeps its position during a drag; a monitor/work-area change while the wheel is open is not re-laid out.
+- **Thumbnail preview quality** depends on the shell thumbnail cache; the saved screenshot uses a small generated landscape placeholder, not the user's file.
+- `src-tauri/icons/icon.icns` and unused Store/Square logos are still stock Tauri placeholders; the Windows `.ico`/PNG icons are the Chalk mark.
 
 ## Encoder shipped
 
@@ -35,13 +59,18 @@ Phase 1 complete: native layered Direct2D corner puck (`ChalkPuckWindow`) at bot
 
 ## Screenshot
 
-- `screenshots/phase-1-puck.png` — live `PrintWindow` capture of the rendered 106×106 `ChalkPuckWindow` (66×66 DIP puck + shadow margin) from `chalk.exe` at 96 DPI.
+- `screenshots/phase-2-wheel.png` — the real layered wheel + drag thumbnail + live puck captured with `BitBlt` from the screen at 96 DPI, over a test-only opaque matte so the caption is readable. Compare with `mockups/wheel.png` and `mockups/wheel-crop.png`.
+- `screenshots/phase-1-puck.png` — Phase 1 puck capture.
 
 ## Next step
 
-Phase 2 only, when asked: `IDropTarget` (`RegisterDragDrop` on puck and wheel), `overlay/fonts.rs` (DirectWrite private font collection for Fraunces, Atkinson Hyperlegible, Space Mono), `overlay/hit.rs` (sector hit-test + unit tests), `catalog.rs` (file kind detection + wheel tiles), and Direct2D radial wheel + caption + drag thumbnail ghost (`mockups/wheel.png`).
+Phase 3 only, when asked: job manager + image `Fit under 100 KB` end to end. Run the FFmpeg sidecar with `h264_mf` for video later; for the image wheel, produce `photo-100kb.jpg` next to the untouched original, enforce the 100 KB ceiling, show the progress card during the job and the done card with real sizes, and add Open / Show in Explorer / Copy. Keep the original byte-for-byte unchanged (test it).
 
 ## Notes / questions
 
-- `HANDOFF.md` Phase 0 note about the stock Tauri tray icon is resolved in Phase 1 (`32x32.png` + `icon.ico` now render the 8-dash Chalk mark).
-- `Paint` currently uses solid slate fill + top/bottom inner gradient + soft radial shadow without SVG turbulence noise (`SPEC.md §8.4`: noise is optional; solid slate + dash marks are sufficient if geometry/colors match).
+- The wheel window covers the puck (`wheel_window_rect` unions the wheel, caption, shadow, and puck). Do not shrink it to the ring only: the drag would fall into a dead gap while moving from the puck to the wheel.
+- The thumb window sits above the wheel in z-order but is `WS_EX_TRANSPARENT`; `WindowFromPoint` skips it, so the wheel remains the effective drop target.
+- `D2DPainter::render_target()` exists only to create the thumbnail bitmap outside a draw pass; it is the same `ID2D1DCRenderTarget` cast to `ID2D1RenderTarget`.
+- The screenshot test creates a temporary backdrop window; production never creates it. Its generated landscape is only a placeholder for the thumbnail.
+- `paint.rs` draws the active tile at 226 DIP but hit-tests at 214 DIP; see SPEC §8.3.
+- Phase 2 tests are 62 total, up from 31 at Phase 1.

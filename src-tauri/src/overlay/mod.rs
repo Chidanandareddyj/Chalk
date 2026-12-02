@@ -7,4 +7,5 @@ pub mod drop_target;
 pub mod fonts;
 pub mod hit;
 pub mod paint;
+pub mod thumb;
 pub mod window;
