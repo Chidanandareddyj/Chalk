@@ -480,7 +480,7 @@ button {
 }
 
 .more-results {
-  max-height: 320px;
+  max-height: max(120px, calc(100vh - 300px));
   overflow-y: auto;
 }
 

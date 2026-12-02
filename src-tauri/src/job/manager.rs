@@ -238,6 +238,7 @@ impl JobManager {
                         if !in_more {
                             crate::card_window::show_card(&worker_app, worker_corner, ASK_W, ASK_H);
                         }
+                        crate::card_window::focus_card(&worker_app);
                     }
                 }
             }
@@ -991,6 +992,7 @@ fn show_more(
         },
     );
     crate::card_window::show_card(app, corner, MORE_W, height);
+    crate::card_window::focus_card(app);
 }
 
 // --- Question card (password, trim, custom size, exact size) ----------------

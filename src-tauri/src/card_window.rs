@@ -69,6 +69,17 @@ pub fn show_card(app: &AppHandle, corner: Corner, card_w_dip: f32, card_h_dip: f
         }
     });
 }
+/// Give the card keyboard focus (More search, question fields). Only after a
+/// drop finished, never during a drag.
+pub fn focus_card(app: &AppHandle) {
+    let runtime = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = runtime.get_webview_window(CARD_WINDOW_LABEL) {
+            let _ = w.set_focus();
+        }
+    });
+}
+
 pub fn hide_card(app: &AppHandle) {
     let runtime = app.clone();
     let _ = app.run_on_main_thread(move || {
