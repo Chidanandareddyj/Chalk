@@ -7,6 +7,7 @@ Times are IST (UTC+5:30). Newest at the bottom.
 - **19:12** Windows Phase 0–6 checklist skipped at the owner's request. `npm install` passed; `npm run tauri dev` compiled and launched the app. No real-desktop checklist item was verified. Baseline checks passed: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, 111 `cargo test` tests, `npm run build`, and 6 `npm test` tests. Proceeding with implementation under that limitation.
 - **19:32** Root Phase 2 batch: separated More/question card handling from the serial conversion queue; centralized the mockup's SVG grain; replaced remaining Tauri-branded Windows package icons with the Slate mark. Checks passed: fmt, clippy, 111 Rust tests, frontend build, and 6 frontend tests. Real UI behavior remains unverified.
 - **20:20** Phase 2 WIC/Word batch: added a WIC HEIF encoder probe that writes a small temporary HEIC and hides the action when the HEIF/HEVC encoder is unavailable; this PC's probe returned unavailable. Word print HTML now has more consistent fonts, spacing, headings, lists, tables, and bounded images. Overlay async thumbnails and display/DPI reflow are still pending merge.
+- **20:24** Phase 2 complete in code: merged async thumbnail decode and live display/DPI wheel reflow. Full checks passed after the merge: fmt, clippy, 115 Rust tests, frontend build, and 6 frontend tests. UI drag behavior remains unverified because Step 1 testing was skipped.
 
 ## 2 Dec 2026
 

@@ -4,11 +4,15 @@ Based on branch `fix-and-phase-5-6`. The HANDOFF bugs are fixed and Phases 5 and
 
 **Windows verification status for `finish-phases-7-8`:** The owner asked to skip the Phase 0–6 real-desktop checklist. `npm install` completed and `npm run tauri dev` compiled and launched the app on Windows, but the tray, Explorer drag/drop, conversions, DPI placement, Recycle Bin, and Task Manager checks below were not performed. Do not treat those unchecked items as passes.
 
-### `finish-phases-7-8` work in progress
+### `finish-phases-7-8` current status
 - More and question-card requests now use a separate UI task, so they can appear while the single conversion worker remains occupied. Windows interaction still needs verification.
 - The SVG grain from the mockups is now a shared Slate token used by board cards.
 - Windows AppX/MSIX square icons and StoreLogo now use the Slate mark instead of the Tauri logo. The tray and executable icons already use that same mark.
-- Still pending: nonblocking thumbnail decode, live wheel reflow on display/DPI changes, HEIC availability/output, and Word-to-PDF layout improvements.
+- Thumbnail decode now runs off the drag path; a kind icon remains until the thumbnail is ready. Open wheels recalculate when display or DPI messages arrive. Unit tests cover asynchronous results and reflow; a real Explorer drag was skipped at the owner's request.
+- More and question cards can open while a conversion runs; conversion jobs remain serialized.
+- HEIC encoding now uses WIC and is listed only after a complete HEVC encode succeeds on a temporary image. This PC has no usable HEIF/HEVC encoder, so HEIC stays hidden here.
+- Word's HTML print path has clearer font fallbacks, heading/paragraph/list/table spacing, print margins, and bounded images. It remains an approximation: exact pagination, floating images, headers/footers, columns, text boxes, and advanced section layout may differ from Word.
+- All real-desktop checks remain unverified because the owner asked to skip Step 1. Phase 8 screenshots and Task Manager CPU measurement are still pending.
 
 ## What works
 
@@ -38,7 +42,8 @@ Based on branch `fix-and-phase-5-6`. The HANDOFF bugs are fixed and Phases 5 and
 ### Phase 6: More
 - `catalog::more` / `search_more` / `more_description`, with IPC `search_more`, `run_more_action`, `submit_question`.
 - `src/cards/MorePanel.tsx` matches `more.png` / `more-search.png`: groups with counts, `Search N actions`, `N of M`, yellow underline on the match, arrow keys / Enter / Esc, hint line. Custom size and Resize open their question inside the same panel.
-- Lists: Image 17, Video 14, PDF 7 (Merge only with ≥2), Word 5, Audio 6 (Join only with ≥2).
+- Lists: Image 17 when HEIF/HEVC is unavailable and 18 when the WIC encode probe succeeds; Video 14, PDF 7 (Merge only with ≥2), Word 5, Audio 6 (Join only with ≥2).
+- Word PDF/PNG output uses CSS-based HTML rather than a Word renderer. Common headings, lists, tables, and images have improved spacing and sizing; exact pagination, floating images, headers/footers, columns, text boxes, and advanced section layout may differ.
 
 ## Verified on Linux (results)
 - `scripts/verify-linux.sh`:
@@ -50,6 +55,11 @@ Based on branch `fix-and-phase-5-6`. The HANDOFF bugs are fixed and Phases 5 and
   - `screenshots/phase-3-*.png` and `phase-4-error.png` (recaptured).
   - `phase-5-questions.png`, `phase-6-more*.png`.
   - `phase-5-wheels-wine.png`. Wine's Direct2D draws arcs as straight edges; the labels, order, captions and muting are correct.
+
+## Verified on Windows (automated; not real-desktop QA)
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (**115 passed**), `npm run build`, and `npm test` (**6 passed**) pass on the merged Phase 2 tree.
+- The HEIF/HEVC probe ran on this PC and returned unavailable. The More catalog therefore omitted HEIC and showed 17 image actions.
+- Async thumbnail result handling and wheel reflow tests passed. No Explorer drag, live display change, DPI switch, or screenshot was manually exercised.
 
 ## Needs Windows (not verifiable here)
 WebView2 PrintToPdf (Word→PDF/PNG), Windows.Data.Pdf page images, `h264_mf`, real Explorer drag/drop, card focus after a drop, Recycle Bin Undo, Job Object kill on a real long encode, and DPI/multi-monitor placement.
@@ -90,13 +100,13 @@ Use the sample files from SPEC §1 (`photo.png`, `intro.mp4`, `resume.pdf`, `not
 - [ ] Video More → MOV and WebM play. PDF/Word/Audio More each run one action.
 
 ## Known issues / spec questions
-- **HEIC hidden.** The bundled LGPL FFmpeg has no HEIF muxer, so image More shows 17 actions, not 18. The other way to get it is the Windows HEIF extension (WIC); that needs an owner decision.
+- **HEIC hidden on this PC.** The WIC HEIF encoder plus an actual temporary HEVC encode is probed once per run. This PC's probe failed, so image More shows 17 actions; it will show 18 only where the installed codecs pass the probe.
 - **Phase 6b** (Remove background, Text OCR, Searchable PDF) is not built and stays hidden.
 - PDF More has no fit-under sizes, because there is no reliable size target (SPEC allows omitting them).
-- More/Ask opening was queued behind a running job on `fix-and-phase-5-6`; this is fixed in progress on `finish-phases-7-8`, but still needs a real Windows interaction check.
+- More/Ask opening was queued behind a running job on `fix-and-phase-5-6`; it is fixed on `finish-phases-7-8`. The queue behavior is covered by code and tests but still needs a real Windows interaction check.
 - The card window height for More is an estimate, and long search results scroll.
-- Word→PDF is a simple HTML layout, not Word-exact (SPEC §9.5 option 2).
+- Word→PDF is a simple HTML layout, not Word-exact (SPEC §9.5 option 2). Advanced page layout and floating objects may differ; no full Word renderer is bundled.
 - The Phase 2 screenshot test rewrites `screenshots/phase-2-wheel.png`. The verify script restores it.
 
 ## Next step
-Run the Windows checklist above, then Phase 7 (Settings).
+Phase 2 is complete in code. Continue with Phase 6b OCR/searchable PDF, then Phase 7 (Settings).
