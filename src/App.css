@@ -1,3 +1,12 @@
+/* Mockups use border-box everywhere; without it every card was 36-38 px
+   wider than its mockup and clipped by the card window (HANDOFF: cropped
+   progress/error screenshots). */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
 .app {
   position: fixed;
   inset: 0;
