@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ProgressPayload, UiShowPayload } from "../window";
+import type { ActionId, JobParams, ProgressPayload, UiShowPayload } from "../window";
 
 export function onUiShow(cb: (payload: UiShowPayload) => void) {
   return listen<UiShowPayload>("ui://show", (event) => cb(event.payload));
@@ -44,4 +44,17 @@ export function dismiss() {
 
 export function tryAgain(jobId: string) {
   return invoke("try_again", { jobId });
+}
+
+export function searchMore(query: string) {
+  return invoke<ActionId[]>("search_more", { query });
+}
+
+export function runMoreAction(action: ActionId) {
+  return invoke("run_more_action", { action });
+}
+
+/** Rejects with a short message the card shows under the field. */
+export function submitQuestion(action: ActionId, params: JobParams) {
+  return invoke("submit_question", { action, params });
 }
