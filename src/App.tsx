@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import "./tokens.css";
 import "./App.css";
 import type {
+  AskPayload,
   DonePayload,
+  MorePayload,
   ErrorPayload,
   ProgressPayload,
   Surface,
@@ -12,12 +14,71 @@ import { getCurrentCard, onUiHide, onUiProgress, onUiShow } from "./lib/ipc";
 import { ProgressCard } from "./cards/ProgressCard";
 import { DoneCard } from "./cards/DoneCard";
 import { ErrorCard } from "./cards/ErrorCard";
+import { MorePanel } from "./cards/MorePanel";
+import { AskCard } from "./cards/AskCard";
 import { dismiss } from "./lib/ipc";
 
 type CardState = {
   surface: Surface;
   payload: unknown;
 };
+
+const DEMO_MORE: MorePayload = {
+  title: "What should photo.png become?",
+  meta: "PNG · 2.4 MB",
+  total: 17,
+  hint: "Not it? Try “ico”, “webp” or “kb”.",
+  groups: [
+    {
+      title: "Convert to",
+      rows: [
+        ["imageJpg", "JPG", "Convert to JPG → photo.jpg"],
+        ["imagePdf", "PDF", "One page, the photo at full size → photo.pdf"],
+        ["imageWebp", "WebP", "Smaller file, same look → photo.webp"],
+        ["imageAvif", "AVIF", "Very small, newer format → photo.avif"],
+        ["imageTiff", "TIFF", "Lossless, for print → photo.tiff"],
+        ["imageGif", "GIF", "Simple picture, 256 colours → photo.gif"],
+        ["imageBmp", "BMP", "Plain bitmap, no compression → photo.bmp"],
+        ["imageIco", "ICO", "Windows icon, up to 256 px → photo.ico"],
+      ].map(([id, label, desc]) => ({ id, label, desc, tag: "", mono: false, asks: false })),
+    },
+    {
+      title: "Fit under a size",
+      rows: [
+        ...["50 KB", "100 KB", "200 KB", "500 KB", "1 MB", "2 MB"].map((label) => ({
+          id: `imageFit${label.replace(" ", "").replace("KB", "Kb").replace("MB", "Mb")}`,
+          label,
+          desc: `Fit under ${label} as JPG → photo-${label.replace(" ", "").toLowerCase()}.jpg`,
+          tag: "",
+          mono: true,
+          asks: false,
+        })),
+        { id: "imageFitCustom", label: "Custom size…", desc: "Fit under a size you type", tag: "", mono: false, asks: true },
+      ],
+    },
+    {
+      title: "Edit",
+      rows: [
+        { id: "imageCompress", label: "Compress", desc: "Smaller, same format → photo-compressed.png", tag: "", mono: false, asks: false },
+        { id: "imageResize", label: "Resize to exact size…", desc: "Width × height you type", tag: "", mono: false, asks: true },
+      ],
+    },
+  ],
+};
+
+const demoAsk = (question: AskPayload["question"], extra: Partial<AskPayload>): AskPayload => ({
+  action: "pdfPassword",
+  question,
+  title: "",
+  meta: "",
+  makes: "",
+  unit: "",
+  durationMs: null,
+  width: null,
+  height: null,
+  inMore: false,
+  ...extra,
+});
 
 const DEMO_PAYLOADS: Record<string, { surface: Surface; payload: unknown }> = {
   progress: {
@@ -44,6 +105,48 @@ const DEMO_PAYLOADS: Record<string, { surface: Surface; payload: unknown }> = {
       outputPaths: ["C:\\demo\\photo-100kb.jpg"],
       nFiles: 1,
     } satisfies DonePayload,
+  },
+  more: { surface: "more", payload: DEMO_MORE },
+  password: {
+    surface: "ask",
+    payload: demoAsk("password", {
+      title: "Lock resume.pdf",
+      meta: "Needed to open the copy · never saved",
+      makes: "resume-protected.pdf",
+    }),
+  },
+  trim: {
+    surface: "ask",
+    payload: demoAsk("trim", {
+      action: "audioTrim",
+      title: "Trim talk.m4a",
+      meta: "Length 3:12",
+      makes: "talk-trim.m4a",
+      durationMs: 192000,
+    }),
+  },
+  size: {
+    surface: "ask",
+    payload: demoAsk("size", {
+      action: "imageFitCustom",
+      title: "Fit photo.png under…",
+      meta: "Now 2.4 MB",
+      makes: "photo{size}.jpg",
+      unit: "kb",
+      inMore: true,
+    }),
+  },
+  resize: {
+    surface: "ask",
+    payload: demoAsk("resize", {
+      action: "imageResize",
+      title: "Resize photo.png to…",
+      meta: "Now 4032 × 3024 px",
+      makes: "photo-{w}x{h}.png",
+      width: 4032,
+      height: 3024,
+      inMore: true,
+    }),
   },
   error: {
     surface: "error",
@@ -143,6 +246,19 @@ export default function App() {
       {shownProgress && <ProgressCard job={shownProgress} />}
       {card?.surface === "done" && <DoneCard job={card.payload as DonePayload} />}
       {card?.surface === "error" && <ErrorCard job={card.payload as ErrorPayload} />}
+      {card?.surface === "more" && (
+        <MorePanel
+          key={(card.payload as MorePayload).title}
+          more={card.payload as MorePayload}
+          initialQuery={new URLSearchParams(window.location.search).get("q") ?? ""}
+        />
+      )}
+      {card?.surface === "ask" && (
+        <AskCard
+          key={`${(card.payload as AskPayload).action}-${(card.payload as AskPayload).title}`}
+          ask={card.payload as AskPayload}
+        />
+      )}
     </div>
   );
 }

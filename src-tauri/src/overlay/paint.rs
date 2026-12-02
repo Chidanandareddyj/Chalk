@@ -391,6 +391,13 @@ impl D2DPainter {
                 painted.and(ended)
             })();
 
+            #[cfg(test)]
+            if draw_res.is_ok() {
+                let len = (w_px * h_px * 4) as usize;
+                let bgra = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
+                test_frames::store(hwnd, w_px as u32, h_px as u32, bgra);
+            }
+
             if draw_res.is_ok() {
                 let pt_dst = POINT {
                     x: win_rect.left,
@@ -703,7 +710,7 @@ fn paint_wheel(
             rt.DrawGeometry(&geo, &stroke, 1.5, None);
 
             // Dashed chalk guide near the outer edge on resting tiles.
-            if !active {
+            if !active && tile.enabled {
                 let arc = arc_geometry(
                     factory,
                     cx,
@@ -732,8 +739,16 @@ fn paint_wheel(
             } else {
                 &text.label_atkinson_19
             };
-            let label_color = if active { SLATE } else { CHALK };
-            let sub_color = if active { SLATE } else { MUTED };
+            // Muted tiles (Merge / Join with one file) fade their text.
+            let fade = |c: D2D1_COLOR_F| {
+                if tile.enabled {
+                    c
+                } else {
+                    D2D1_COLOR_F { a: 0.32, ..c }
+                }
+            };
+            let label_color = fade(if active { SLATE } else { CHALK });
+            let sub_color = fade(if active { SLATE } else { MUTED });
 
             draw_text_rect(
                 rt,
@@ -1151,4 +1166,41 @@ fn paint_thumb(
     label: &str,
 ) -> windows::core::Result<()> {
     draw_thumb(rt, factory, round_cap, text, fonts, thumb, label)
+}
+
+/// Test hook: the last frame painted for each window, so screenshots of
+/// layered windows work where the screen can't be captured (Wine).
+#[cfg(test)]
+pub mod test_frames {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use windows::Win32::Foundation::HWND;
+
+    type Frame = (u32, u32, Vec<u8>);
+    static FRAMES: Mutex<Option<HashMap<isize, Frame>>> = Mutex::new(None);
+
+    pub fn store(hwnd: HWND, w: u32, h: u32, bgra: Vec<u8>) {
+        if let Ok(mut f) = FRAMES.lock() {
+            f.get_or_insert_with(HashMap::new)
+                .insert(hwnd.0 as isize, (w, h, bgra));
+        }
+    }
+
+    /// Premultiplied BGRA of the last paint of `hwnd`, as straight RGBA.
+    pub fn take_rgba(hwnd: HWND) -> Option<Frame> {
+        let (w, h, bgra) = FRAMES.lock().ok()?.as_mut()?.remove(&(hwnd.0 as isize))?;
+        let mut rgba = Vec::with_capacity(bgra.len());
+        for px in bgra.as_chunks::<4>().0 {
+            let a = px[3];
+            let un = |c: u8| {
+                if a == 0 {
+                    0
+                } else {
+                    ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8
+                }
+            };
+            rgba.extend_from_slice(&[un(px[2]), un(px[1]), un(px[0]), a]);
+        }
+        Some((w, h, rgba))
+    }
 }

@@ -114,6 +114,8 @@ struct WheelSession {
     paths: Vec<PathBuf>,
     tiles: Vec<Tile>,
     hover: Option<usize>,
+    /// A muted tile (Merge/Join with one file) under the cursor.
+    muted: Option<usize>,
     start_deg: f32,
     dpi: u32,
     /// Wheel centre in screen pixels.
@@ -128,7 +130,7 @@ struct WheelSession {
 
 impl WheelSession {
     fn caption(&self) -> String {
-        match self.hover {
+        match self.hover.or(self.muted) {
             Some(index) => catalog::caption(self.tiles[index].id, &self.paths),
             None => String::new(),
         }
@@ -198,11 +200,13 @@ impl WheelUi {
             && session.paths == paths
         {
             let hover = hover_of(session, pt);
-            let changed = session.hover != hover;
+            let muted = muted_of(session, pt);
+            let changed = session.hover != hover || session.muted != muted;
             let dpi = session.dpi;
             let thumb_rect = thumb_window_rect(pt, dpi);
             if let Some(session) = self.session.as_mut() {
                 session.hover = hover;
+                session.muted = muted;
                 session.thumb_rect = thumb_rect;
             }
             unsafe {
@@ -239,6 +243,7 @@ impl WheelUi {
             paths,
             tiles,
             hover: None,
+            muted: None,
             start_deg,
             dpi,
             center,
@@ -249,6 +254,7 @@ impl WheelUi {
         };
         session.thumb = load_thumb_bitmap(&self.painter, &session, dpi);
         session.hover = hover_of(&session, pt);
+        session.muted = muted_of(&session, pt);
 
         self.session = Some(session);
 
@@ -305,12 +311,14 @@ impl WheelUi {
         };
 
         let hover = hover_of(session, pt);
-        let changed = session.hover != hover;
+        let muted = muted_of(session, pt);
+        let changed = session.hover != hover || session.muted != muted;
         let dpi = session.dpi;
         let thumb_rect = thumb_window_rect(pt, dpi);
 
         if let Some(session) = self.session.as_mut() {
             session.hover = hover;
+            session.muted = muted;
             session.thumb_rect = thumb_rect;
         }
 
@@ -403,6 +411,27 @@ impl WheelUi {
         ) {
             eprintln!("chalk: failed to paint drag thumb: {err}");
         }
+    }
+}
+
+/// The muted tile under the cursor, so the caption can say why it's off.
+fn muted_of(session: &WheelSession, pt: POINT) -> Option<usize> {
+    let x = px_to_dip(pt.x - session.center.x, session.dpi);
+    let y = px_to_dip(pt.y - session.center.y, session.dpi);
+    match hit_test(
+        x,
+        y,
+        0.0,
+        0.0,
+        session.tiles.len(),
+        session.start_deg,
+        WHEEL_R0_DIP,
+        WHEEL_R1_DIP,
+    ) {
+        Hit::Tile(index) if session.tiles.get(index).is_some_and(|tile| !tile.enabled) => {
+            Some(index)
+        }
+        _ => None,
     }
 }
 
@@ -1191,6 +1220,68 @@ mod tests {
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 5 wheels. Writes to `CHALK_SHOT_DIR` when set (never into the
+    /// repo from a test run), otherwise only checks that each wheel shows.
+    #[test]
+    fn shows_every_kind_of_wheel() {
+        let dir = std::env::temp_dir().join(format!("chalk-wheels-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot_dir = std::env::var_os("CHALK_SHOT_DIR").map(std::path::PathBuf::from);
+
+        for (name, files) in [
+            ("video", vec!["intro.mp4"]),
+            ("pdf", vec!["resume.pdf"]),
+            ("word", vec!["notes.docx"]),
+            ("audio", vec!["talk.m4a"]),
+            ("pdf-two", vec!["a.pdf", "b.pdf"]),
+        ] {
+            let paths: Vec<_> = files.iter().map(|f| dir.join(f)).collect();
+            for p in &paths {
+                std::fs::write(p, b"sample").unwrap();
+            }
+            let dpi = primary_monitor_dpi();
+            let work = primary_work_area();
+            let center = wheel_center_px(Corner::BottomRight, work, dpi);
+            let cursor = ring_point(center, 195.0, 190.0, dpi);
+            let overlay = Overlay::create(Corner::BottomRight).expect("create overlay");
+            overlay.show_demo_wheel(paths, cursor);
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let frame = crate::overlay::paint::test_frames::take_rgba(overlay.wheel_hwnd());
+            let (width, height, rgba) = frame.expect("wheel painted");
+            assert!(
+                rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 200),
+                "{name} wheel painted something"
+            );
+            if let Some(out_dir) = &shot_dir {
+                // Composite on a mid slate so the PNG reads like the mockups.
+                let rgba: Vec<u8> = rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|p| {
+                        let a = p[3] as u32;
+                        let mix = |c: u8, bg: u32| ((c as u32 * a + bg * (255 - a)) / 255) as u8;
+                        [mix(p[0], 92), mix(p[1], 84), mix(p[2], 78), 255]
+                    })
+                    .collect();
+                std::fs::create_dir_all(out_dir).unwrap();
+                let file =
+                    std::fs::File::create(out_dir.join(format!("{name}-wheel.png"))).unwrap();
+                let mut encoder = png::Encoder::new(file, width, height);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                encoder
+                    .write_header()
+                    .unwrap()
+                    .write_image_data(&rgba)
+                    .unwrap();
+            }
+            overlay.destroy_all();
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

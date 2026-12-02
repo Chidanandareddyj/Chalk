@@ -14,7 +14,8 @@ pub enum FileKind {
 }
 
 /// Every action that can appear on a wheel or in More.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ActionId {
     // Image wheel
     ImageJpg,
@@ -24,6 +25,17 @@ pub enum ActionId {
     ImageFit1Mb,
     ImageFit100Kb,
     ImageFit50Kb,
+    // Image More (SPEC.md §6.1)
+    ImageAvif,
+    ImageTiff,
+    ImageGif,
+    ImageBmp,
+    ImageIco,
+    ImageFit200Kb,
+    ImageFit500Kb,
+    ImageFit2Mb,
+    ImageFitCustom,
+    ImageResize,
     // Video wheel
     VideoMp4,
     VideoGif,
@@ -32,6 +44,14 @@ pub enum ActionId {
     VideoFit25Mb,
     VideoFit10Mb,
     VideoFit20Mb,
+    // Video More (SPEC.md §6.2)
+    VideoMov,
+    VideoMkv,
+    VideoWebm,
+    VideoM4a,
+    VideoWav,
+    VideoFitCustom,
+    VideoTrim,
     // PDF wheel
     PdfJpg,
     PdfPng,
@@ -206,6 +226,19 @@ fn audio_ext(source: &Path) -> String {
     }
 }
 
+/// Video trim keeps mp4/mov/mkv/webm/m4v; anything else becomes mp4.
+fn video_ext(source: &Path) -> String {
+    match source
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some(ext @ ("mp4" | "mov" | "mkv" | "webm" | "m4v")) => ext.to_string(),
+        _ => "mp4".to_string(),
+    }
+}
+
 /// Suffix and extension for one source file, or `None` when the action has no
 /// per-file output (`More`, `PdfMerge`, `AudioJoin`).
 fn plan_for(action: ActionId, source: &Path) -> Option<(Option<&'static str>, String)> {
@@ -219,6 +252,14 @@ fn plan_for(action: ActionId, source: &Path) -> Option<(Option<&'static str>, St
         ImageFit1Mb => (Some("-1mb"), "jpg".to_string()),
         ImageFit100Kb => (Some("-100kb"), "jpg".to_string()),
         ImageFit50Kb => (Some("-50kb"), "jpg".to_string()),
+        ImageAvif => (None, "avif".to_string()),
+        ImageTiff => (None, "tiff".to_string()),
+        ImageGif => (None, "gif".to_string()),
+        ImageBmp => (None, "bmp".to_string()),
+        ImageIco => (None, "ico".to_string()),
+        ImageFit200Kb => (Some("-200kb"), "jpg".to_string()),
+        ImageFit500Kb => (Some("-500kb"), "jpg".to_string()),
+        ImageFit2Mb => (Some("-2mb"), "jpg".to_string()),
 
         VideoMp4 => (None, "mp4".to_string()),
         VideoGif => (None, "gif".to_string()),
@@ -227,6 +268,12 @@ fn plan_for(action: ActionId, source: &Path) -> Option<(Option<&'static str>, St
         VideoFit25Mb => (Some("-25mb"), "mp4".to_string()),
         VideoFit10Mb => (Some("-10mb"), "mp4".to_string()),
         VideoFit20Mb => (Some("-20mb"), "mp4".to_string()),
+        VideoMov => (None, "mov".to_string()),
+        VideoMkv => (None, "mkv".to_string()),
+        VideoWebm => (None, "webm".to_string()),
+        VideoM4a => (None, "m4a".to_string()),
+        VideoWav => (None, "wav".to_string()),
+        VideoTrim => (Some("-trim"), video_ext(source)),
 
         PdfJpg => (None, "jpg".to_string()),
         PdfPng => (None, "png".to_string()),
@@ -248,6 +295,8 @@ fn plan_for(action: ActionId, source: &Path) -> Option<(Option<&'static str>, St
         AudioMp3 => (None, "mp3".to_string()),
         AudioEvenOut => (Some("-even"), audio_ext(source)),
 
+        // Named after the user's answer (size or WxH); see `output_plan_with`.
+        ImageFitCustom | ImageResize | VideoFitCustom => return None,
         More | PdfMerge | AudioJoin => return None,
     };
 
@@ -285,6 +334,55 @@ pub fn output_plan(action: ActionId, sources: &[PathBuf]) -> Result<Vec<PathBuf>
     }
 }
 
+/// Like [`output_plan`], but also names actions that depend on the answer
+/// from the question card (custom size, exact size).
+pub fn output_plan_with(
+    action: ActionId,
+    sources: &[PathBuf],
+    params: &crate::engine::JobParams,
+) -> Result<Vec<PathBuf>, String> {
+    use crate::engine::size_suffix;
+    use ActionId::*;
+
+    match action {
+        ImageFitCustom | VideoFitCustom => {
+            let target = params.target_bytes.ok_or("needs a size")?;
+            let ext = if action == ImageFitCustom {
+                "jpg"
+            } else {
+                "mp4"
+            };
+            Ok(sources
+                .iter()
+                .map(|s| output_path(s, Some(&size_suffix(target)), ext))
+                .collect())
+        }
+        ImageResize => {
+            let (w, h) = params.width.zip(params.height).ok_or("needs a size")?;
+            Ok(sources
+                .iter()
+                .map(|s| {
+                    let ext = match compress_ext(s).to_ascii_lowercase().as_str() {
+                        "jpg" | "jpeg" => "jpg",
+                        _ => "png",
+                    };
+                    output_path(s, Some(&format!("-{w}x{h}")), ext)
+                })
+                .collect())
+        }
+        _ => output_plan(action, sources),
+    }
+}
+
+/// Actions that ask a small question on the card before they run.
+pub fn needs_question(action: ActionId) -> bool {
+    use ActionId::*;
+    matches!(
+        action,
+        PdfPassword | AudioTrim | VideoTrim | ImageFitCustom | VideoFitCustom | ImageResize
+    )
+}
+
 fn display_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -317,9 +415,345 @@ pub fn caption(action: ActionId, sources: &[PathBuf]) -> String {
     }
 }
 
+// --- More panel (SPEC.md §6, Phase 6) -----------------------------------------
+
+/// One chip / result row in the More panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoreRow {
+    pub id: ActionId,
+    pub label: &'static str,
+    /// Small Space Mono tag after the label (`Text OCR`).
+    pub tag: &'static str,
+    /// Size chips use Space Mono.
+    pub mono: bool,
+    /// Opens a small question before running (dashed chip, label ends in `…`).
+    pub asks: bool,
+    /// Extra words search matches besides label and tag.
+    pub keywords: &'static str,
+    /// What it does, before ` → output-name`.
+    pub what: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoreGroup {
+    pub title: &'static str,
+    pub rows: Vec<MoreRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoreCatalog {
+    pub groups: Vec<MoreGroup>,
+}
+
+impl MoreCatalog {
+    /// Number of actions actually shown. The search placeholder and `N of M`
+    /// use this, so the count always matches the chips (SPEC.md §2).
+    pub fn total(&self) -> usize {
+        self.groups.iter().map(|g| g.rows.len()).sum()
+    }
+}
+
+const fn row(
+    id: ActionId,
+    label: &'static str,
+    keywords: &'static str,
+    what: &'static str,
+) -> MoreRow {
+    MoreRow {
+        id,
+        label,
+        tag: "",
+        mono: false,
+        asks: false,
+        keywords,
+        what,
+    }
+}
+
+const fn size_row(id: ActionId, label: &'static str, what: &'static str) -> MoreRow {
+    MoreRow {
+        id,
+        label,
+        tag: "",
+        mono: true,
+        asks: false,
+        keywords: "fit under size jpg",
+        what,
+    }
+}
+
+const fn ask_row(
+    id: ActionId,
+    label: &'static str,
+    keywords: &'static str,
+    what: &'static str,
+) -> MoreRow {
+    MoreRow {
+        id,
+        label,
+        tag: "",
+        mono: false,
+        asks: true,
+        keywords,
+        what,
+    }
+}
+
+fn group(title: &'static str, rows: Vec<MoreRow>) -> MoreGroup {
+    MoreGroup { title, rows }
+}
+
+/// The More list for `kind`. Only actions that can run are listed: HEIC
+/// (no HEIF writer in the bundled FFmpeg) and the phase 6b actions (Remove
+/// background, Text OCR, Searchable PDF) stay hidden until they work.
+pub fn more(kind: FileKind, paths: &[PathBuf]) -> MoreCatalog {
+    use ActionId::*;
+    let many = paths.len() >= 2;
+    let groups = match kind {
+        FileKind::Image => vec![
+            group(
+                "Convert to",
+                vec![
+                    row(ImageJpg, "JPG", "jpeg convert", "Convert to JPG"),
+                    row(
+                        ImagePdf,
+                        "PDF",
+                        "convert",
+                        "One page, the photo at full size",
+                    ),
+                    row(ImageWebp, "WebP", "convert", "Smaller file, same look"),
+                    row(ImageAvif, "AVIF", "convert", "Very small, newer format"),
+                    row(ImageTiff, "TIFF", "tif convert", "Lossless, for print"),
+                    row(ImageGif, "GIF", "convert", "Simple picture, 256 colours"),
+                    row(
+                        ImageBmp,
+                        "BMP",
+                        "bitmap convert",
+                        "Plain bitmap, no compression",
+                    ),
+                    row(
+                        ImageIco,
+                        "ICO",
+                        "icon convert",
+                        "Windows icon, up to 256 px",
+                    ),
+                ],
+            ),
+            group(
+                "Fit under a size",
+                vec![
+                    size_row(ImageFit50Kb, "50 KB", "Fit under 50 KB as JPG"),
+                    size_row(ImageFit100Kb, "100 KB", "Fit under 100 KB as JPG"),
+                    size_row(ImageFit200Kb, "200 KB", "Fit under 200 KB as JPG"),
+                    size_row(ImageFit500Kb, "500 KB", "Fit under 500 KB as JPG"),
+                    size_row(ImageFit1Mb, "1 MB", "Fit under 1 MB as JPG"),
+                    size_row(ImageFit2Mb, "2 MB", "Fit under 2 MB as JPG"),
+                    ask_row(
+                        ImageFitCustom,
+                        "Custom size…",
+                        "kb mb fit under size",
+                        "Fit under a size you type",
+                    ),
+                ],
+            ),
+            group(
+                "Edit",
+                vec![
+                    row(
+                        ImageCompress,
+                        "Compress",
+                        "smaller shrink",
+                        "Smaller, same format",
+                    ),
+                    ask_row(
+                        ImageResize,
+                        "Resize to exact size…",
+                        "dimensions pixels px width height",
+                        "Width × height you type",
+                    ),
+                ],
+            ),
+        ],
+        FileKind::Video => vec![
+            group(
+                "Convert to",
+                vec![
+                    row(VideoMp4, "MP4", "convert h264", "Plays everywhere"),
+                    row(VideoMov, "MOV", "convert quicktime", "QuickTime movie"),
+                    row(VideoMkv, "MKV", "convert matroska", "Matroska video"),
+                    row(VideoWebm, "WebM", "convert vp9 web", "For the web"),
+                    row(VideoGif, "GIF", "convert animation", "Short silent loop"),
+                ],
+            ),
+            group(
+                "Audio only",
+                vec![
+                    row(VideoMp3, "MP3", "audio sound music", "Just the sound"),
+                    row(VideoM4a, "M4A", "audio sound aac", "Just the sound"),
+                    row(
+                        VideoWav,
+                        "WAV",
+                        "audio sound",
+                        "Just the sound, uncompressed",
+                    ),
+                ],
+            ),
+            group(
+                "Fit under a size",
+                vec![
+                    size_row(VideoFit10Mb, "10 MB", "Fit under 10 MB as MP4"),
+                    size_row(VideoFit20Mb, "20 MB", "Fit under 20 MB as MP4"),
+                    size_row(VideoFit25Mb, "25 MB", "Fit under 25 MB as MP4"),
+                    ask_row(
+                        VideoFitCustom,
+                        "Custom size…",
+                        "mb fit under size",
+                        "Fit under a size you type",
+                    ),
+                ],
+            ),
+            group(
+                "Edit",
+                vec![
+                    row(VideoCompress, "Compress", "smaller shrink", "Smaller MP4"),
+                    ask_row(
+                        VideoTrim,
+                        "Trim…",
+                        "cut start end",
+                        "Keep the part you pick",
+                    ),
+                ],
+            ),
+        ],
+        FileKind::Pdf => {
+            let mut pages = Vec::new();
+            if many {
+                pages.push(row(PdfMerge, "Merge", "join combine", "All PDFs in one"));
+            }
+            pages.push(row(PdfSplit, "Split", "pages separate", "One PDF per page"));
+            vec![
+                group(
+                    "Convert to",
+                    vec![
+                        row(
+                            PdfJpg,
+                            "JPG",
+                            "jpeg pictures images each page",
+                            "Each page as a picture",
+                        ),
+                        row(
+                            PdfPng,
+                            "PNG",
+                            "pictures images each page",
+                            "Each page as a picture",
+                        ),
+                        row(PdfText, "Text", "txt extract", "The words, as plain text"),
+                    ],
+                ),
+                group("Pages", pages),
+                group(
+                    "Edit",
+                    vec![
+                        row(PdfCompress, "Compress", "smaller shrink", "Smaller PDF"),
+                        ask_row(
+                            PdfPassword,
+                            "Password…",
+                            "protect lock encrypt",
+                            "Needs a password to open",
+                        ),
+                    ],
+                ),
+            ]
+        }
+        FileKind::Docx => vec![group(
+            "Convert to",
+            vec![
+                row(DocxPdf, "PDF", "convert", "Pages you can share"),
+                row(DocxText, "Text", "txt convert", "The words, as plain text"),
+                row(DocxHtml, "HTML", "web page", "A simple web page"),
+                row(DocxPng, "PNG", "image picture", "Each page as a picture"),
+                row(DocxZip, "ZIP", "archive compress", "The document, zipped"),
+            ],
+        )],
+        FileKind::Audio => {
+            let mut edit = vec![
+                ask_row(
+                    AudioTrim,
+                    "Trim…",
+                    "cut start end",
+                    "Keep the part you pick",
+                ),
+                row(
+                    AudioEvenOut,
+                    "Even out",
+                    "volume loudness normalize",
+                    "Same loudness all the way",
+                ),
+            ];
+            if many {
+                edit.push(row(
+                    AudioJoin,
+                    "Join",
+                    "combine merge",
+                    "All files in one M4A",
+                ));
+            }
+            vec![
+                group(
+                    "Convert to",
+                    vec![
+                        row(AudioM4a, "M4A", "aac convert", "Small, plays everywhere"),
+                        row(AudioMp3, "MP3", "convert", "Plays everywhere"),
+                        row(AudioWav, "WAV", "convert", "Uncompressed"),
+                        row(AudioFlac, "FLAC", "convert lossless", "Lossless"),
+                    ],
+                ),
+                group("Edit", edit),
+            ]
+        }
+    };
+    MoreCatalog { groups }
+}
+
+/// Rows whose label, tag or keywords contain `q` (case-insensitive), in
+/// panel order. An empty query matches everything.
+pub fn search_more(cat: &MoreCatalog, q: &str) -> Vec<MoreRow> {
+    let q = q.trim().to_lowercase();
+    cat.groups
+        .iter()
+        .flat_map(|g| g.rows.iter())
+        .filter(|r| {
+            q.is_empty()
+                || r.label.to_lowercase().contains(&q)
+                || r.tag.to_lowercase().contains(&q)
+                || r.keywords.contains(q.as_str())
+        })
+        .copied()
+        .collect()
+}
+
+/// Result-row description: `One page, the photo at full size → photo.pdf`.
+pub fn more_description(r: &MoreRow, sources: &[PathBuf]) -> String {
+    if r.asks {
+        return r.what.to_string();
+    }
+    match output_plan(r.id, sources) {
+        Ok(outputs) if !outputs.is_empty() => {
+            let name = display_name(&outputs[0]);
+            if outputs.len() > 1 {
+                format!("{} → {} (+{} more)", r.what, name, outputs.len() - 1)
+            } else {
+                format!("{} → {name}", r.what)
+            }
+        }
+        _ => r.what.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ActionId, FileKind, Tile, caption, kind_of, wheel, wheel_start_deg};
+    use super::{more, more_description, search_more};
     use std::fs;
     use std::path::PathBuf;
 
@@ -429,6 +863,53 @@ mod tests {
             caption(ActionId::ImageFit50Kb, &sources),
             "makes a-50kb.jpg (+1 more)"
         );
+    }
+
+    #[test]
+    fn image_more_lists_only_runnable_actions_and_counts_them() {
+        let cat = more(FileKind::Image, &[p("photo.png")]);
+        let labels: Vec<&str> = cat
+            .groups
+            .iter()
+            .flat_map(|g| g.rows.iter().map(|r| r.label))
+            .collect();
+        assert_eq!(cat.total(), labels.len());
+        assert_eq!(cat.total(), 17, "18 in SPEC minus HEIC (no HEIF writer)");
+        for hidden in ["HEIC", "Remove background", "Searchable PDF"] {
+            assert!(!labels.contains(&hidden), "{hidden} must stay hidden");
+        }
+        assert_eq!(cat.groups[0].title, "Convert to");
+        assert_eq!(cat.groups[1].title, "Fit under a size");
+        assert_eq!(cat.groups[2].title, "Edit");
+    }
+
+    #[test]
+    fn more_search_matches_label_tag_and_keywords() {
+        let cat = more(FileKind::Image, &[p("photo.png")]);
+        let pdf: Vec<_> = search_more(&cat, "PDF").iter().map(|r| r.label).collect();
+        assert_eq!(pdf, ["PDF"]);
+        let kb: Vec<_> = search_more(&cat, "kb").iter().map(|r| r.label).collect();
+        assert_eq!(kb, ["50 KB", "100 KB", "200 KB", "500 KB", "Custom size…"]);
+        assert_eq!(search_more(&cat, "").len(), cat.total());
+        assert!(search_more(&cat, "zzz").is_empty());
+        let row = search_more(&cat, "pdf")[0];
+        assert_eq!(
+            more_description(&row, &[p("photo.png")]),
+            "One page, the photo at full size → photo.pdf"
+        );
+    }
+
+    #[test]
+    fn more_lists_for_other_kinds_follow_the_spec() {
+        let video = more(FileKind::Video, &[p("intro.mp4")]);
+        assert_eq!(video.total(), 14);
+        let pdf_one = more(FileKind::Pdf, &[p("resume.pdf")]);
+        assert!(search_more(&pdf_one, "merge").is_empty());
+        let pdf_two = more(FileKind::Pdf, &[p("a.pdf"), p("b.pdf")]);
+        assert_eq!(search_more(&pdf_two, "merge").len(), 1);
+        assert_eq!(more(FileKind::Docx, &[p("notes.docx")]).total(), 5);
+        let audio_one = more(FileKind::Audio, &[p("talk.m4a")]);
+        assert!(search_more(&audio_one, "join").is_empty());
     }
 
     #[test]

@@ -1,70 +1,94 @@
 # Handoff
 
-Phase 3 and Phase 4 implementation work is concluded at the current commits. Phase 5 (other wheels/engines) must not start until the owner says so.
+Branch `fix-and-phase-5-6`. The HANDOFF bugs are fixed and Phases 5 and 6 are implemented. Everything that can run on Linux was verified there (Windows-target clippy, plus the unit tests running under Wine). Nothing has been run on a real Windows desktop yet; that is the checklist below.
 
-## Now
+## What works
 
-Phase 3: dropping on an image tile runs a real job that writes `photo-100kb.jpg` next to the untouched original, with a progress card during work and a done card with real sizes plus Open / Show in Explorer / Copy / Undo. Phase 4: cancel and output commit are synchronized in `1424c87`; Undo recycles only recorded outputs, errors show the error card with Try again, and output names collide as `-2`, `-3`, …
+### Bugs fixed from the old HANDOFF
+| Old issue | Fix |
+|---|---|
+| FFmpeg deleted the destination before running | Never deletes it. Output goes to a fresh `.part`, then a no-replace `MoveFileW` serialized with Cancel (`engine/ffmpeg.rs`, `engine/commit.rs`). |
+| Cancel cleanup tracked paths, not files | Each commit records its volume + file index. Cancel deletes through a handle only if the file is still ours (`commit.rs`). |
+| Cleanup failure only logged while Cancel hid the card | The error card says "You cancelled, but X was already saved and couldn't be removed." |
+| Non-Windows hard-link fallback could leave a destination | Rolled back if unlinking `.part` fails. |
+| Non-image wheels showed "This image action is not available." | Every wheel and More action runs through `engine::run::run_job`. |
+| Progress/error screenshots clipped on the right | Cause: cards used content-box sizing and were 36–38 px wider than the 330/386/350 mockups and the card window. Fixed with global border-box. Recaptured headless. |
+| Undo test failed under Wine | Wine has no `IFileOperation`. Skipped when `CHALK_UNDER_WINE=1`. Still needs the manual Recycle Bin check. |
+| (found) `size_label(1 MB)` said "1024 KB" | Fixed and tested. |
+| (found) Merge/Join with one file looked enabled | Text is faded, and hovering shows "needs more than one PDF / audio file". |
+| (found) Product name in three error messages | Removed. |
 
-The owner asked to skip further tests and desktop acceptance checks and conclude Phases 3/4. The last recorded checks at `1424c87` were 80 Rust tests, formatting, Clippy, and build; no further checks were run. This closes implementation work, but does not claim the remaining manual DoD items passed. See "Outstanding" for the known cancellation cleanup risks, live checks, and clipped screenshots.
+### Phase 5: other wheels and engines
+- **Video** (`engine/media.rs`): MP4, MOV, MKV, WebM, GIF; MP3/M4A/WAV audio only; fit under 10/20/25 MB and custom (bitrate math, up to 3 retries, size checked before commit); Compress (must end up smaller); Trim (stream copy, re-encode fallback). H.264 is `h264_mf` with a `libopenh264` fallback picked by probe. Never libx264 (tested).
+- **Audio**: M4A, MP3, WAV, FLAC, Trim, Even out (loudnorm), Join (concat, needs ≥2).
+- **PDF** (`engine/pdf.rs`, lopdf): Text, Merge (keeps page order), Split (`{stem}-page-N.pdf`), Compress (must be smaller), Password (AES-128; the password is never logged or stored; `Debug` hides it), JPG/PNG of each page through Windows.Data.Pdf at 150 dpi.
+- **Word** (`engine/docx.rs`): Text, HTML (headings, bold/italic/underline, lists, tables, embedded images), ZIP. PDF and PNG print that HTML with a hidden WebView2 `PrintToPdf` (`src/webprint.rs`), using temp files in `%TEMP%\Chalk`.
+- **Image extras**: AVIF (libaom still), TIFF, GIF, BMP, ICO (≤256 px), fit 200 KB/500 KB/2 MB/custom, exact resize (lanczos).
+- **Question card** (`src/cards/AskCard.tsx`): password, trim start/end (`m:ss`), custom size (KB/MB), W×H. Rust checks every answer (`validate_answer`) and errors show under the field. Try again asks again, so the password is never kept.
+- The Done card shows the real outputs: `N pages` for page outputs from one file, `N files` otherwise.
 
-## Works
+### Phase 6: More
+- `catalog::more` / `search_more` / `more_description`, with IPC `search_more`, `run_more_action`, `submit_question`.
+- `src/cards/MorePanel.tsx` matches `more.png` / `more-search.png`: groups with counts, `Search N actions`, `N of M`, yellow underline on the match, arrow keys / Enter / Esc, hint line. Custom size and Resize open their question inside the same panel.
+- Lists: Image 17, Video 14, PDF 7 (Merge only with ≥2), Word 5, Audio 6 (Join only with ≥2).
 
-### Phase 3 — photo job end to end
+## Verified on Linux (results)
+- `scripts/verify-linux.sh`:
+  - npm build and `npm test` (6 pass).
+  - `cargo fmt --check` and `cargo clippy --target x86_64-pc-windows-msvc --all-targets -D warnings` are clean.
+  - **111 Rust tests pass under Wine.**
+  - Covered end to end: audio and video recipes through the real FFmpeg sidecar, the PDF engine, the Word engine, all new image formats, More/search/question logic, commit/cancel identity, and rendering every wheel from the painted frame.
+- Headless Chrome screenshots (`?demo=`) of every React surface:
+  - `screenshots/phase-3-*.png` and `phase-4-error.png` (recaptured).
+  - `phase-5-questions.png`, `phase-6-more*.png`.
+  - `phase-5-wheels-wine.png`. Wine's Direct2D draws arcs as straight edges; the labels, order, captions and muting are correct.
 
-- **Drop → job (`src-tauri/src/app.rs`, `overlay/drop_target.rs`, `overlay/window.rs`):** `finish_drop` still does no IPC/JS; it returns a `DropOutcome` that `app.rs` hands to `JobManager::enqueue_drop`. The wheel hides, then the job runs one-at-a-time.
-- **Job manager (`src-tauri/src/job/manager.rs`):** single active job; `ProgressPayload` / `DonePayload` / `ErrorPayload` emitted to the card window over Tauri events; `get_current_card` rehydrates the card on mount so a mid-job window reload still shows state. Failed jobs keep action+sources for `try_again` (fixed in `31a3531`).
-- **Image engine (`src-tauri/src/engine/image.rs`):** in-process Rust `image` crate. `fit_under` binary-searches JPEG quality to land ≤ target bytes (100 KB / 50 KB / 1 MB tiles); `compress` refuses to emit a larger file and cleans `.part`; `to_pdf` writes a minimal `%PDF` via `.part`. All writes go through a temp `.part` then rename, so a cancelled/failed job never leaves a half file.
-- **Output naming (`src-tauri/src/job/names.rs`):** `photo-100kb.jpg` next to the original; case-insensitive never-equals-original guard (`photo.jpg` → `photo-jpg.jpg`); existing files get `-2`, `-3`, …
-- **Cards (`src/cards/*`, `src/App.tsx`, `src/lib/ipc.ts`, `src/window.ts`):** progress card with elapsed time and percent, done card with real old/new sizes, error card with `Try again` / `Show file` / `Dismiss`. Commands: `cancel_job`, `open_output`, `show_in_explorer`, `copy_output`, `undo_job`, `dismiss`, `try_again`, `get_current_card` (`src-tauri/src/ipc.rs`).
-- **Original untouched:** `fit_under_100kb_leaves_original_untouched` and the end-to-end manager test hash the source before/after; output is a new file beside it.
+## Needs Windows (not verifiable here)
+WebView2 PrintToPdf (Word→PDF/PNG), Windows.Data.Pdf page images, `h264_mf`, real Explorer drag/drop, card focus after a drop, Recycle Bin Undo, Job Object kill on a real long encode, and DPI/multi-monitor placement.
 
-### Phase 4 — cancel, undo, error, names
+## Manual Windows test checklist
+Use the sample files from SPEC §1 (`photo.png`, `intro.mp4`, `resume.pdf`, `notes.docx`, `talk.m4a`).
 
-- **Cancel:** image jobs poll the `JobCancellation` flag between quality steps and delete `.part`, with `1424c87` making the final rename atomic against cancel; FFmpeg jobs get a real kill — `engine/ffmpeg.rs` wraps the child in a Windows Job Object and `TerminateJobObject` on cancel (`job_object_terminate_kills_child_quickly` test). `.part` cleanup verified (`image_cancel_stops_before_writing_output_and_cleans_part`, `cancel_during_fit_cleans_part`).
-- **Undo:** `job/undo.rs` uses `IFileOperation` + `FOF_ALLOWUNDO` — the shell’s own Recycle Bin path — over only that job’s `output_paths`. `undo_recycles_output_and_keeps_original` asserts the output is gone and the original is byte-identical.
-- **Errors:** plain-English `EngineError` (technical detail logged, not shown); truncated PNG/MP4 inputs produce the error card without leaking a `.part` (`image_truncated_file_returns_plain_english_error_without_part_file`, `truncated_mp4_probe_or_run_errors_cleanly`).
-- **Collision names:** `names.rs` tests cover `-2`/`-3`, same-extension self-collision, and size suffixes.
-- **Atomic cancel/commit (`1424c87` "Make image cancellation atomic with output commit"):** `engine/image.rs` `JobCancellation` replaces the bare `AtomicBool` — a fast flag is still polled during encoding, and a mutex serializes the final `.part` → output rename against `cancel()`. If cancel wins, committed outputs from that job are removed; if the commit already landed, cancel is refused and the Done card proceeds. `MoveFileW` (no-replace) on Windows so a pre-existing destination is never overwritten. Covered by `cancel_between_final_check_and_commit_leaves_no_output_or_part` (deterministic finalization-boundary race) and `cancel_cleanup_never_removes_a_preexisting_destination`. `manager.rs` routes `cancel()`/`finish()` through the same control object; a cancelled job can no longer show a Done card.
+**Phase 0–1**
+- [ ] The app starts as a tray icon with the working name only in the tooltip.
+- [ ] Running as admin shows the warning box and exits.
+- [ ] A second launch does not start a second puck.
+- [ ] The puck sits 24/16 px from the bottom-right corner. Idle CPU is about 0% for 30 s.
 
-### Checks run
+**Phase 2**
+- [ ] Dragging `photo.png` from Explorer opens the wheel. Hover lifts a tile yellow and the caption says `makes photo-100kb.jpg`.
+- [ ] Dragging away hides it. No lag during the drag.
 
-- `cargo test`: **80 passed, 0 failed** at `1424c87` (includes `fit_under` ≤ target, end-to-end image job, cancel cleanup, atomic cancel/commit race, pre-existing-destination preservation, undo, names, FFmpeg Job Object kill).
-- `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build`: all clean at `1424c87`.
-- `npm test` (`node --test src/lib/format.test.ts`): **2 passed**.
-- Earlier phases: `cargo clippy -D warnings` clean, `cargo build` and `npm run build` pass.
+**Phase 3**
+- [ ] Drop on 100 KB → progress card → Done shows real sizes. The output is ≤100 KB next to the original, and the original is byte-identical.
+- [ ] Open, Show in Explorer, Copy and Undo all work. After Undo, the file is **in the Recycle Bin and restorable**.
 
-### Screenshots (unverified visually in this harness)
+**Phase 4**
+- [ ] Cancel during a long video fit leaves no output and no `.part`.
+- [ ] An existing `photo-100kb.jpg` is kept and the new file becomes `-2`.
+- [ ] A truncated mp4 shows the error card. Try again works.
 
-- `screenshots/phase-3-progress.png` (362×232) vs `mockups/progress.png`
-- `screenshots/phase-3-done.png` (420×280) vs `mockups/done.png`
-- `screenshots/phase-4-error.png` (386×280) vs `mockups/error.png`
+**Phase 5, one action per wheel (compare each wheel to its `mockups/*-wheel.png`)**
+- [ ] Video: 10 MB → `intro-10mb.mp4` ≤10 MB and plays. MP3 plays.
+- [ ] PDF: JPG → `resume.jpg` (or `-page-N.jpg`, Done says `N pages`). Password asks, and the output asks for that password in Edge. Merge is faded for one file and works with two.
+- [ ] Word: PDF → `notes.pdf` opens and looks like the document. PNG gives page images.
+- [ ] Audio: Trim asks for start/end and the output length matches. Join is faded for one file and gives `-joined.m4a` with two.
 
-The captures are card-region crops; the mockups are full 1440×900 screens, so a direct pixel diff isn’t meaningful — the owner should eyeball them. Note: the existing `phase-3-progress.png` and `phase-4-error.png` captures are cropped at the right edge — the full card controls and right-side text are not visible — so they must be recaptured before the visual DoD can be judged.
+**Phase 6**
+- [ ] Drop on More shows the panel. The search box has focus without a click.
+- [ ] Typing `pdf` shows `1 of 17`. Arrow keys, Enter and Esc work.
+- [ ] Custom size… asks inside the panel. `300 KB` gives `photo-300kb.jpg` ≤300 KB.
+- [ ] Resize to exact size… 800×600 gives `photo-800x600.png`.
+- [ ] Video More → MOV and WebM play. PDF/Word/Audio More each run one action.
 
-## Does not work / limitations / outstanding
-
-- **Recycle Bin manual check — OUTSTANDING.** Undo calls the real `IFileOperation`/`FOF_ALLOWUNDO` path and the test confirms the file leaves its folder, but nobody has opened the Recycle Bin on a real desktop to confirm the file is actually there and restorable. DoD requires this manual check.
-- **Real Explorer drag still not automated.** Same caveat as Phase 2: drop→job is wired through `DropOutcome` and covered by unit/integration tests, but no live Explorer drag has been run in this harness. Needs one manual `photo.png` drag on the desktop.
-- **Card actions not exercised live.** Open / Show in Explorer / Copy / Undo and the UI-level Cancel / Try again buttons are wired and unit-tested at the manager/engine layer, but no one has clicked them on the real desktop against a real done/error card. The owner asked to skip the acceptance pass; do not treat these as verified.
-- **Cancellation cleanup risks remain in the committed code (`1424c87`).** The Copilot review found that cleanup tracks output paths rather than file identities, so an externally replaced destination could be deleted; cleanup failures are logged while Cancel still hides the card; and the non-Windows hard-link fallback can leave a destination if unlinking `.part` fails. These were not changed after the owner asked to stop further checks and conclude the phases.
-- **Visual match unverified.** The progress and error crops omit right-side card content and controls, so the screenshots cannot establish a visual match. The owner asked to skip further acceptance checks; recapture and compare before visual sign-off.
-- **FFmpeg path is plumbed but not exercised end-to-end** for video/audio (Phase 5). `h264_mf` remains the shipped encoder per `NOTICE`.
-- **Pre-Phase-5 blocker — FFmpeg deletes the destination before running** (`engine/ffmpeg.rs` ~line 295: `let _ = fs::remove_file(final_path)`). If the job is then cancelled or fails, a pre-existing user file at that path is already gone. The image engine now uses no-replace `MoveFileW`; the FFmpeg path needs the same treatment (planned unique temp output + atomic no-replace commit) before Phase 5 video/audio work. Not changed in `1424c87`.
-- **All 8 image-wheel tiles are live, not just the fits.** `catalog.rs` shows JPG / PDF / WebP / Compress / More / 1 MB / 100 KB / 50 KB, and `engine/image.rs::run_image_action` implements every non-More action (convert, compress, `to_pdf`, three `fit_under` sizes). Phase 5 still owns the other file types' wheels and FFmpeg-backed engines.
-- **Non-image wheels appear but cannot convert yet.** `kind_of` already detects video/pdf/docx/audio and `catalog::wheel` returns their tiles, so a drag of `intro.mp4` shows the video wheel. A drop produces real output names via `output_plan`, shows the progress card, then `run_image_action` hits its `other` arm → error card `Couldn't run that action.` / `This image action is not available.` (`engine/image.rs:280`). Safe failure — no writes — but the copy says "image action" even for a video, and the wheels are effectively Phase 5 previews. Flag for owner whether to hide non-image kinds until Phase 5.
-- Carried over from Phase 2: synchronous thumbnail load on DragEnter, no mid-drag display reflow, no SVG grain, stock `.icns`/logo placeholders.
-
-## Encoder shipped
-
-- Unchanged: **`h264_mf`** (Windows Media Foundation H.264) via BtbN LGPL shared FFmpeg (`libopenh264` fallback). See `NOTICE`.
+## Known issues / spec questions
+- **HEIC hidden.** The bundled LGPL FFmpeg has no HEIF muxer, so image More shows 17 actions, not 18. The other way to get it is the Windows HEIF extension (WIC); that needs an owner decision.
+- **Phase 6b** (Remove background, Text OCR, Searchable PDF) is not built and stays hidden.
+- PDF More has no fit-under sizes, because there is no reliable size target (SPEC allows omitting them).
+- More/Ask requests queue behind a running job, because there is one worker.
+- The card window height for More is an estimate, and long search results scroll.
+- Word→PDF is a simple HTML layout, not Word-exact (SPEC §9.5 option 2).
+- The Phase 2 screenshot test rewrites `screenshots/phase-2-wheel.png`. The verify script restores it.
 
 ## Next step
-
-**Wait for the owner.** Phase 5 (video/PDF/Word/audio wheels + engines per SPEC §9) is authorized only after owner review. Before starting, the owner should: (1) do the manual Recycle Bin check on Undo, (2) do one live Explorer drag of `photo.png` → 100 KB, and (3) compare the three new screenshots to the mockups.
-
-## Notes / questions
-
-- Card payloads use `camelCase` serde; `Surface` serializes `snake_case` (`progress`/`done`/`error`) — `src/window.ts` mirrors this.
-- `manager.rs` `Active.handle` holds the FFmpeg `JobHandle` for Job-Object kill; image jobs leave it `None`.
-- `undo_outputs` iterates outputs and stops on first recycle error — partial undo leaves remaining outputs in place (acceptable; error surfaces on the card).
+Run the Windows checklist above, then Phase 7 (Settings).

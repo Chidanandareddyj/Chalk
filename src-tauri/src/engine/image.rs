@@ -1,123 +1,28 @@
 //! In-process image convert / compress / fit-under / PDF. SPEC.md §9.3.
 
+pub use super::commit::JobCancellation;
+use super::commit::fresh_part_path;
+#[cfg(test)]
+use super::commit::part_path_for;
 use super::{EngineError, cancelled_error, display_name, log_technical_error};
 use crate::catalog::ActionId;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageEncoder, ImageFormat, RgbImage};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageOutputFormat {
     Jpg,
     Webp,
     Png,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum JobPhase {
-    Running,
-    Cancelled,
-    Completed,
-}
-
-struct JobControlState {
-    phase: JobPhase,
-    committed_outputs: Vec<PathBuf>,
-}
-
-/// Coordinates cancellation with atomic output commits. The fast atomic flag is
-/// polled during image work; the mutex makes the final rename and cancellation
-/// request mutually exclusive.
-pub struct JobCancellation {
-    cancelled: AtomicBool,
-    state: Mutex<JobControlState>,
-}
-
-impl JobCancellation {
-    pub fn new() -> Self {
-        Self {
-            cancelled: AtomicBool::new(false),
-            state: Mutex::new(JobControlState {
-                phase: JobPhase::Running,
-                committed_outputs: Vec::new(),
-            }),
-        }
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
-    }
-
-    /// Returns true only when cancellation wins against final job completion.
-    /// Any outputs already committed by this job are removed before returning.
-    pub fn cancel(&self) -> bool {
-        let committed_outputs = {
-            let Ok(mut state) = self.state.lock() else {
-                return false;
-            };
-            if state.phase != JobPhase::Running {
-                return false;
-            }
-            state.phase = JobPhase::Cancelled;
-            self.cancelled.store(true, Ordering::Relaxed);
-            state.committed_outputs.clone()
-        };
-
-        for output in committed_outputs {
-            if let Err(error) = fs::remove_file(&output)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                log_technical_error("image::cancel_cleanup", &error.to_string());
-            }
-        }
-        true
-    }
-
-    /// Marks a finished success or error as terminal. If cancellation already
-    /// won, returns false so the manager can keep the card hidden.
-    pub fn finish(&self) -> bool {
-        let Ok(mut state) = self.state.lock() else {
-            return false;
-        };
-        match state.phase {
-            JobPhase::Running => {
-                state.phase = JobPhase::Completed;
-                true
-            }
-            JobPhase::Completed => true,
-            JobPhase::Cancelled => false,
-        }
-    }
-
-    fn commit_part_file(&self, part: &Path, dst: &Path) -> Result<u64, String> {
-        let mut state = self.state.lock().map_err(|e| e.to_string())?;
-        if state.phase != JobPhase::Running {
-            return Err("image job was cancelled or already completed".into());
-        }
-
-        move_part_no_replace(part, dst)?;
-        let size = match fs::metadata(dst) {
-            Ok(metadata) => metadata.len(),
-            Err(error) => {
-                if let Err(cleanup_error) = fs::remove_file(dst) {
-                    log_technical_error("image::metadata_cleanup", &cleanup_error.to_string());
-                }
-                return Err(error.to_string());
-            }
-        };
-        state.committed_outputs.push(dst.to_path_buf());
-        Ok(size)
-    }
-}
-
-impl Default for JobCancellation {
-    fn default() -> Self {
-        Self::new()
-    }
+    Tiff,
+    Gif,
+    Bmp,
+    Ico,
 }
 
 /// Decode an image file. Truncated / corrupt inputs become plain-English errors.
@@ -136,6 +41,10 @@ pub fn decode(path: &Path) -> Result<DynamicImage, EngineError> {
         Ok(img) => Ok(img),
         Err(e) => {
             let detail = e.to_string();
+            if let Some(img) = decode_with_ffmpeg(path) {
+                log_technical_error("image::decode/fallback", &detail);
+                return Ok(img);
+            }
             log_technical_error("image::decode", &detail);
             Err(EngineError::new(
                 format!("Couldn't read {name}"),
@@ -144,6 +53,131 @@ pub fn decode(path: &Path) -> Result<DynamicImage, EngineError> {
             ))
         }
     }
+}
+
+/// HEIC / HEIF / AVIF, which the image crate can't read here: let
+/// the FFmpeg sidecar decode the first frame to PNG (SPEC.md §9.3).
+fn decode_with_ffmpeg(path: &Path) -> Option<DynamicImage> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())?;
+    if !matches!(ext.as_str(), "heic" | "heif" | "avif") {
+        // Damaged PNG/JPEG must stay an error, not a half picture.
+        return None;
+    }
+    let ffmpeg = super::ffmpeg::ffmpeg_path().ok()?;
+    let mut cmd = std::process::Command::new(ffmpeg);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
+    }
+    let out = cmd
+        .arg("-nostdin")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return None;
+    }
+    image::load_from_memory(&out.stdout).ok()
+}
+
+/// Exact width × height, Lanczos (SPEC.md §6.1 "Resize to exact size…").
+pub fn resize_exact(
+    src: &Path,
+    w: u32,
+    h: u32,
+    out_path: &Path,
+    cancel: &JobCancellation,
+) -> Result<u64, EngineError> {
+    if w == 0 || h == 0 || w > 20_000 || h > 20_000 {
+        return Err(EngineError::new(
+            "Check the width and height.",
+            "Use whole numbers between 1 and 20000. Nothing was made.",
+            format!("bad size {w}x{h}"),
+        ));
+    }
+    check_cancel(src, cancel)?;
+    let img = decode(src)?;
+    check_cancel(src, cancel)?;
+    let resized = img.resize_exact(w, h, FilterType::Lanczos3);
+    let format = match out_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => ImageOutputFormat::Jpg,
+        _ => ImageOutputFormat::Png,
+    };
+    write_image_atomic(
+        src,
+        &resized,
+        format,
+        out_path,
+        jpeg_quality_default(),
+        cancel,
+    )
+}
+
+/// AVIF through the sidecar (libaom AV1 still picture).
+pub fn to_avif(src: &Path, out_path: &Path, cancel: &JobCancellation) -> Result<u64, EngineError> {
+    use std::ffi::OsString;
+    check_cancel(src, cancel)?;
+    // Make sure the image is readable first so errors read like images.
+    let img = decode(src)?;
+    let part = fresh_part_path(out_path);
+    // Feed a PNG so any source format (HEIC, ICO…) works the same way.
+    let png = encode_image_bytes(&img, ImageOutputFormat::Png, 90).map_err(|e| {
+        EngineError::new(
+            format!("Couldn't write {}", display_name(out_path)),
+            "Something went wrong while saving the new file. Nothing was made.",
+            e,
+        )
+    })?;
+    let tmp_dir = std::env::temp_dir().join("Chalk");
+    let _ = fs::create_dir_all(&tmp_dir);
+    let tmp_png = super::commit::fresh_part_path(
+        &tmp_dir.join(format!("avif-src-{}.png", std::process::id())),
+    );
+    fs::write(&tmp_png, &png).map_err(|e| {
+        EngineError::new(
+            format!("Couldn't write {}", display_name(out_path)),
+            "Something went wrong while saving the new file. Nothing was made.",
+            e.to_string(),
+        )
+    })?;
+    let args: Vec<OsString> = vec![
+        "-f".into(),
+        "png_pipe".into(),
+        "-i".into(),
+        tmp_png.clone().into_os_string(),
+        "-frames:v".into(),
+        "1".into(),
+        "-c:v".into(),
+        "libaom-av1".into(),
+        "-still-picture".into(),
+        "1".into(),
+        "-crf".into(),
+        "28".into(),
+        "-cpu-used".into(),
+        "6".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-f".into(),
+        "avif".into(),
+        part.clone().into_os_string(),
+    ];
+    let result =
+        super::ffmpeg::run_ffmpeg(&args, src, &part, out_path, None, cancel, |_| {}, |_| {});
+    let _ = fs::remove_file(&tmp_png);
+    result
 }
 
 /// Convert `src` to JPG / WebP / PNG at `out_path` via an atomic `.part` write.
@@ -179,8 +213,7 @@ where
     check_cancel(src, cancel)?;
 
     let mut working = flatten_to_rgb8(&img);
-    let part = part_path_for(out_jpeg_path);
-    let _ = fs::remove_file(&part);
+    let part = fresh_part_path(out_jpeg_path);
 
     let mut scale_round: u32 = 0;
     loop {
@@ -290,8 +323,7 @@ pub fn compress(src: &Path, out_path: &Path, cancel: &JobCancellation) -> Result
     check_cancel(src, cancel)?;
 
     let format = compress_format(src);
-    let part = part_path_for(out_path);
-    let _ = fs::remove_file(&part);
+    let part = fresh_part_path(out_path);
 
     let bytes = encode_image_bytes(&img, format, 75).map_err(|e| {
         cleanup_part(&part);
@@ -342,7 +374,7 @@ pub fn to_pdf(
 
     check_cancel(src, cancel)?;
     let pdf = build_single_image_pdf(w, h, &jpeg);
-    let part = part_path_for(out_pdf_path);
+    let part = fresh_part_path(out_pdf_path);
     write_bytes_atomic(src, &part, out_pdf_path, &pdf, cancel)
 }
 
@@ -351,6 +383,28 @@ pub fn run_image_action<F>(
     action: ActionId,
     src: &Path,
     dst: &Path,
+    cancel: &JobCancellation,
+    on_progress: F,
+) -> Result<u64, EngineError>
+where
+    F: FnMut(Option<u8>),
+{
+    run_image_action_with(
+        action,
+        src,
+        dst,
+        &super::JobParams::default(),
+        cancel,
+        on_progress,
+    )
+}
+
+/// Same as [`run_image_action`], with answers from the question card.
+pub fn run_image_action_with<F>(
+    action: ActionId,
+    src: &Path,
+    dst: &Path,
+    params: &super::JobParams,
     cancel: &JobCancellation,
     mut on_progress: F,
 ) -> Result<u64, EngineError>
@@ -385,6 +439,45 @@ where
         ActionId::ImageFit1Mb => fit_under(src, 1_048_576, dst, cancel, on_progress),
         ActionId::ImageFit100Kb => fit_under(src, 102_400, dst, cancel, on_progress),
         ActionId::ImageFit50Kb => fit_under(src, 51_200, dst, cancel, on_progress),
+        ActionId::ImageFit200Kb => fit_under(src, 204_800, dst, cancel, on_progress),
+        ActionId::ImageFit500Kb => fit_under(src, 512_000, dst, cancel, on_progress),
+        ActionId::ImageFit2Mb => fit_under(src, 2_097_152, dst, cancel, on_progress),
+        ActionId::ImageFitCustom => match params.target_bytes {
+            Some(t) if t >= 1024 => fit_under(src, t, dst, cancel, on_progress),
+            _ => Err(EngineError::new(
+                "Check the size.",
+                "Type a size of at least 1 KB. Nothing was made.",
+                "missing or tiny custom size",
+            )),
+        },
+        ActionId::ImageResize => {
+            on_progress(Some(5));
+            let n = resize_exact(
+                src,
+                params.width.unwrap_or(0),
+                params.height.unwrap_or(0),
+                dst,
+                cancel,
+            )?;
+            on_progress(Some(100));
+            Ok(n)
+        }
+        ActionId::ImageAvif => {
+            on_progress(None);
+            to_avif(src, dst, cancel)
+        }
+        ActionId::ImageTiff | ActionId::ImageGif | ActionId::ImageBmp | ActionId::ImageIco => {
+            on_progress(Some(5));
+            let format = match action {
+                ActionId::ImageTiff => ImageOutputFormat::Tiff,
+                ActionId::ImageGif => ImageOutputFormat::Gif,
+                ActionId::ImageBmp => ImageOutputFormat::Bmp,
+                _ => ImageOutputFormat::Ico,
+            };
+            let n = convert(src, format, dst, cancel)?;
+            on_progress(Some(100));
+            Ok(n)
+        }
         other => Err(EngineError::new(
             "Couldn't run that action.",
             "This image action is not available. Nothing was made.",
@@ -405,16 +498,6 @@ fn check_cancel(src: &Path, cancel: &JobCancellation) -> Result<(), EngineError>
     } else {
         Ok(())
     }
-}
-
-fn part_path_for(dst: &Path) -> PathBuf {
-    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
-    let mut name = dst
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_else(|| std::ffi::OsString::from("out"));
-    name.push(".part");
-    parent.join(name)
 }
 
 fn cleanup_part(part: &Path) {
@@ -458,8 +541,7 @@ fn write_image_atomic(
     jpeg_quality: u8,
     cancel: &JobCancellation,
 ) -> Result<u64, EngineError> {
-    let part = part_path_for(out_path);
-    let _ = fs::remove_file(&part);
+    let part = fresh_part_path(out_path);
     let bytes = encode_image_bytes(img, format, jpeg_quality).map_err(|e| {
         cleanup_part(&part);
         log_technical_error("image::encode", &e);
@@ -541,30 +623,6 @@ fn write_bytes_atomic_with_hook(
     })
 }
 
-/// Move the completed part file into place without replacing an existing
-/// destination. This also makes cancellation cleanup safe when another process
-/// creates the planned output name while the image is being encoded.
-#[cfg(windows)]
-fn move_part_no_replace(part: &Path, dst: &Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Storage::FileSystem::MoveFileW;
-    use windows::core::PCWSTR;
-
-    let part_wide: Vec<u16> = part.as_os_str().encode_wide().chain(Some(0)).collect();
-    let dst_wide: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
-    unsafe { MoveFileW(PCWSTR(part_wide.as_ptr()), PCWSTR(dst_wide.as_ptr())) }
-        .map_err(|e| e.to_string())
-}
-
-#[cfg(not(windows))]
-fn move_part_no_replace(part: &Path, dst: &Path) -> Result<(), String> {
-    // Hard-link creation is atomic and fails if `dst` already exists. The
-    // product targets Windows; this branch preserves equivalent test behavior
-    // on filesystems that support hard links.
-    fs::hard_link(part, dst).map_err(|e| e.to_string())?;
-    fs::remove_file(part).map_err(|e| e.to_string())
-}
-
 fn encode_image_bytes(
     img: &DynamicImage,
     format: ImageOutputFormat,
@@ -595,13 +653,34 @@ fn encode_image_bytes(
             }
             Ok(buf)
         }
-        ImageOutputFormat::Webp => {
-            let mut buf = Vec::new();
-            img.write_to(&mut std::io::Cursor::new(&mut buf), ImageFormat::WebP)
-                .map_err(|e| e.to_string())?;
-            Ok(buf)
+        ImageOutputFormat::Webp => write_with(img, ImageFormat::WebP),
+        ImageOutputFormat::Tiff => {
+            write_with(&DynamicImage::ImageRgba8(img.to_rgba8()), ImageFormat::Tiff)
+        }
+        ImageOutputFormat::Gif => {
+            write_with(&DynamicImage::ImageRgba8(img.to_rgba8()), ImageFormat::Gif)
+        }
+        ImageOutputFormat::Bmp => write_with(
+            &DynamicImage::ImageRgb8(flatten_to_rgb8(img)),
+            ImageFormat::Bmp,
+        ),
+        ImageOutputFormat::Ico => {
+            // ICO holds at most 256×256.
+            let icon = if img.width() > 256 || img.height() > 256 {
+                img.resize(256, 256, FilterType::Lanczos3)
+            } else {
+                img.clone()
+            };
+            write_with(&DynamicImage::ImageRgba8(icon.to_rgba8()), ImageFormat::Ico)
         }
     }
+}
+
+fn write_with(img: &DynamicImage, format: ImageFormat) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut buf), format)
+        .map_err(|e| e.to_string())?;
+    Ok(buf)
 }
 
 fn encode_jpeg_bytes(rgb: &RgbImage, quality: u8) -> Result<Vec<u8>, String> {
@@ -861,7 +940,7 @@ mod tests {
         let before = fs::read(&src).unwrap();
         let dst = dir.join("photo-100kb.jpg");
         let cancel = JobCancellation::new();
-        assert!(cancel.cancel());
+        assert!(cancel.cancel().won());
         let err = fit_under(&src, 102_400, &dst, &cancel, |_| {}).unwrap_err();
         assert!(
             err.title.contains("Stopped")
@@ -888,7 +967,10 @@ mod tests {
             write_bytes_atomic_with_hook(&src, &part, &dst, b"new output bytes", &cancel, || {
                 // This runs after the last fast cancellation check and just
                 // before the synchronized final rename.
-                assert!(cancel.cancel(), "cancellation should win before commit");
+                assert!(
+                    cancel.cancel().won(),
+                    "cancellation should win before commit"
+                );
             })
             .unwrap_err();
 
@@ -919,12 +1001,94 @@ mod tests {
         assert!(!part.exists(), ".part must be cleaned after rename failure");
         assert_eq!(fs::read(&dst).unwrap(), preexisting);
 
-        assert!(cancel.cancel());
+        assert!(cancel.cancel().won());
         assert_eq!(
             fs::read(&dst).unwrap(),
             preexisting,
             "cancel must not remove a destination this job never committed"
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn more_formats_resize_and_custom_fit_decode_and_leave_original() {
+        let dir = temp_dir("more-formats");
+        let src = dir.join("photo.png");
+        write_noisy_png(&src, 640, 480);
+        let before = fs::read(&src).unwrap();
+        let none = super::super::JobParams::default();
+        for (action, name, magic) in [
+            (ActionId::ImageTiff, "photo.tiff", &b"II*\0"[..]),
+            (ActionId::ImageGif, "photo.gif", &b"GIF8"[..]),
+            (ActionId::ImageBmp, "photo.bmp", &b"BM"[..]),
+            (ActionId::ImageIco, "photo.ico", &[0u8, 0, 1, 0][..]),
+            (ActionId::ImageAvif, "photo.avif", &b""[..]),
+        ] {
+            let dst = dir.join(name);
+            let cancel = JobCancellation::new();
+            let n = run_image_action_with(action, &src, &dst, &none, &cancel, |_| {})
+                .unwrap_or_else(|e| panic!("{name}: {} / {}", e.title, e.technical));
+            let bytes = fs::read(&dst).unwrap();
+            assert_eq!(n, bytes.len() as u64, "{name} size");
+            assert!(bytes.starts_with(magic), "{name} header");
+            if action == ActionId::ImageAvif {
+                assert_eq!(&bytes[4..8], b"ftyp", "avif box");
+            } else {
+                let img = image::load_from_memory(&bytes).unwrap();
+                if action == ActionId::ImageIco {
+                    assert!(img.width() <= 256 && img.height() <= 256, "icon capped");
+                }
+            }
+            assert!(!part_path_for(&dst).exists(), "{name} .part gone");
+        }
+
+        let resize = super::super::JobParams {
+            width: Some(200),
+            height: Some(100),
+            ..Default::default()
+        };
+        let dst = dir.join("photo-200x100.png");
+        run_image_action_with(
+            ActionId::ImageResize,
+            &src,
+            &dst,
+            &resize,
+            &JobCancellation::new(),
+            |_| {},
+        )
+        .unwrap();
+        let img = image::open(&dst).unwrap();
+        assert_eq!((img.width(), img.height()), (200, 100));
+
+        let fit = super::super::JobParams {
+            target_bytes: Some(30 * 1024),
+            ..Default::default()
+        };
+        let dst = dir.join("photo-30kb.jpg");
+        let n = run_image_action_with(
+            ActionId::ImageFitCustom,
+            &src,
+            &dst,
+            &fit,
+            &JobCancellation::new(),
+            |_| {},
+        )
+        .unwrap();
+        assert!(n <= 30 * 1024, "custom fit {n}");
+        assert!(
+            run_image_action_with(
+                ActionId::ImageFitCustom,
+                &src,
+                &dir.join("x.jpg"),
+                &none,
+                &JobCancellation::new(),
+                |_| {}
+            )
+            .is_err(),
+            "custom fit needs a size"
+        );
+
+        assert_eq!(fs::read(&src).unwrap(), before, "original untouched");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

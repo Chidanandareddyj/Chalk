@@ -58,3 +58,31 @@ pub fn try_again(job_id: String, state: State<'_, AppState>) -> Result<(), Strin
 pub fn get_current_card(state: State<'_, AppState>) -> Option<UiShowPayload> {
     state.jobs.current_card()
 }
+
+/// Action ids in More that match `query`, in panel order.
+#[tauri::command]
+pub fn search_more(
+    query: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::catalog::ActionId>, String> {
+    state.jobs.search_more(&query)
+}
+
+/// Run an action picked in More (or open its question).
+#[tauri::command]
+pub fn run_more_action(
+    action: crate::catalog::ActionId,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.jobs.run_more_action(action)
+}
+
+/// Answer to the question card. The password is never logged or stored.
+#[tauri::command]
+pub fn submit_question(
+    action: crate::catalog::ActionId,
+    params: crate::engine::JobParams,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.jobs.submit_question(action, params)
+}

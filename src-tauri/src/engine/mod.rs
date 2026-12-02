@@ -1,12 +1,68 @@
 //! Processing engines (image in-process, FFmpeg out of process).
 //! See SPEC.md §9.2, §9.3, Phase 3 & 4.
 
+pub mod commit;
+pub mod docx;
 pub mod ffmpeg;
 pub mod image;
+pub mod media;
+pub mod pdf;
+pub mod run;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
+
+/// Answers from the small question card (SPEC.md §6.1 Custom size / Resize,
+/// §6.3 Password, §6.5 Trim). `Debug` never prints the password.
+#[derive(Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobParams {
+    pub password: Option<String>,
+    pub start_ms: Option<u64>,
+    pub end_ms: Option<u64>,
+    pub target_bytes: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+impl std::fmt::Debug for JobParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobParams")
+            .field("password", &self.password.as_ref().map(|_| "***"))
+            .field("start_ms", &self.start_ms)
+            .field("end_ms", &self.end_ms)
+            .field("target_bytes", &self.target_bytes)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish()
+    }
+}
+
+/// `1 MB` / `300 KB` for copy, from bytes (1 KB = 1024 bytes, as the tiles).
+pub fn size_label(bytes: u64) -> String {
+    const MB: u64 = 1_048_576;
+    // Whole tenths of a MB only (1 MB, 1.5 MB); MB / 10 is not a whole
+    // number of bytes, so compare `bytes * 10` against MB.
+    if bytes >= MB && (bytes * 10).is_multiple_of(MB) {
+        let tenths = bytes * 10 / MB;
+        if tenths.is_multiple_of(10) {
+            format!("{} MB", tenths / 10)
+        } else {
+            format!("{}.{} MB", tenths / 10, tenths % 10)
+        }
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
+}
+
+/// File-name suffix for a size target: `300 KB` → `-300kb`, `1.5 MB` → `-1.5mb`.
+pub fn size_suffix(bytes: u64) -> String {
+    format!(
+        "-{}",
+        size_label(bytes).replace(' ', "").to_ascii_lowercase()
+    )
+}
 
 /// Plain-English failure for the error card, plus a technical line for the log.
 ///
@@ -112,4 +168,20 @@ pub(crate) fn cancelled_error(path: &std::path::Path) -> EngineError {
         "You cancelled, so nothing was made.",
         "cancelled by AtomicBool",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{size_label, size_suffix};
+
+    #[test]
+    fn size_labels_use_whole_tenths_of_a_megabyte() {
+        assert_eq!(size_label(1_048_576), "1 MB");
+        assert_eq!(size_label(2 * 1_048_576), "2 MB");
+        assert_eq!(size_label(25 * 1_048_576), "25 MB");
+        assert_eq!(size_label(1_572_864), "1.5 MB");
+        assert_eq!(size_label(100 * 1024), "100 KB");
+        assert_eq!(size_suffix(300 * 1024), "-300kb");
+        assert_eq!(size_suffix(1_572_864), "-1.5mb");
+    }
 }
