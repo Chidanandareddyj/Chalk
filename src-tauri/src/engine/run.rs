@@ -146,6 +146,15 @@ pub fn run_job(
                 vec![(dst, size)]
             }
 
+            ImageOcr => {
+                let dst = need_dst()?;
+                vec![(dst.clone(), super::ocr::write_text(src, &dst, ctl)?)]
+            }
+            ImageSearchablePdf => {
+                let dst = need_dst()?;
+                vec![(dst.clone(), pdf::write_searchable(src, &dst, ctl)?)]
+            }
+
             VideoMp4 | VideoGif | VideoMp3 | VideoCompress | VideoFit25Mb | VideoFit10Mb
             | VideoFit20Mb | VideoMov | VideoMkv | VideoWebm | VideoM4a | VideoWav
             | VideoFitCustom | VideoTrim => {

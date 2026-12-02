@@ -37,6 +37,8 @@ pub enum ActionId {
     ImageFitCustom,
     ImageResize,
     ImageHeic,
+    ImageOcr,
+    ImageSearchablePdf,
     // Video wheel
     VideoMp4,
     VideoGif,
@@ -259,6 +261,8 @@ fn plan_for(action: ActionId, source: &Path) -> Option<(Option<&'static str>, St
         ImageBmp => (None, "bmp".to_string()),
         ImageIco => (None, "ico".to_string()),
         ImageHeic => (None, "heic".to_string()),
+        ImageOcr => (None, "txt".to_string()),
+        ImageSearchablePdf => (Some("-searchable"), "pdf".to_string()),
         ImageFit200Kb => (Some("-200kb"), "jpg".to_string()),
         ImageFit500Kb => (Some("-500kb"), "jpg".to_string()),
         ImageFit2Mb => (Some("-2mb"), "jpg".to_string()),
@@ -506,8 +510,9 @@ fn group(title: &'static str, rows: Vec<MoreRow>) -> MoreGroup {
 }
 
 /// The More list for `kind`. HEIC is listed only when the installed WIC HEIF
-/// encoder can complete a real HEVC encode; phase 6b actions stay hidden until
-/// their local engines are available.
+/// encoder can complete a real HEVC encode. OCR actions use Windows.Media.Ocr
+/// (with a plain-English error when no language is installed); background
+/// removal stays hidden until its bundled model and runtime are available.
 pub fn more(kind: FileKind, paths: &[PathBuf]) -> MoreCatalog {
     use ActionId::*;
     let many = paths.len() >= 2;
@@ -579,6 +584,26 @@ pub fn more(kind: FileKind, paths: &[PathBuf]) -> MoreCatalog {
                             "Resize to exact size…",
                             "dimensions pixels px width height",
                             "Width × height you type",
+                        ),
+                    ],
+                ),
+                group(
+                    "Read the text",
+                    vec![
+                        MoreRow {
+                            id: ImageOcr,
+                            label: "Text",
+                            tag: "OCR",
+                            mono: false,
+                            asks: false,
+                            keywords: "read recognize extract words",
+                            what: "The words, as plain text",
+                        },
+                        row(
+                            ImageSearchablePdf,
+                            "Searchable PDF",
+                            "ocr text recognize",
+                            "Photo with searchable text",
                         ),
                     ],
                 ),
@@ -897,21 +922,35 @@ mod tests {
             .flat_map(|g| g.rows.iter().map(|r| r.label))
             .collect();
         assert_eq!(cat.total(), labels.len());
-        assert_eq!(cat.total(), 17 + usize::from(heic_available));
+        assert_eq!(cat.total(), 19 + usize::from(heic_available));
         assert_eq!(labels.contains(&"HEIC"), heic_available);
-        for hidden in ["Remove background", "Text OCR", "Searchable PDF"] {
-            assert!(!labels.contains(&hidden), "{hidden} must stay hidden");
-        }
+        assert!(labels.contains(&"Text"));
+        assert!(labels.contains(&"Searchable PDF"));
+        assert!(!cat.groups[3].rows[0].tag.is_empty());
+        assert_eq!(cat.groups[3].rows[0].tag, "OCR");
+        assert!(
+            !labels.contains(&"Remove background"),
+            "background removal must stay hidden until its bundled engine is available"
+        );
         assert_eq!(cat.groups[0].title, "Convert to");
         assert_eq!(cat.groups[1].title, "Fit under a size");
         assert_eq!(cat.groups[2].title, "Edit");
+        assert_eq!(cat.groups[3].title, "Read the text");
+    }
+
+    #[test]
+    fn image_ocr_actions_plan_the_specified_output_names() {
+        let text = output_plan(ActionId::ImageOcr, &[p("photo.png")]).unwrap();
+        assert_eq!(text[0].file_name().unwrap(), "photo.txt");
+        let searchable = output_plan(ActionId::ImageSearchablePdf, &[p("photo.png")]).unwrap();
+        assert_eq!(searchable[0].file_name().unwrap(), "photo-searchable.pdf");
     }
 
     #[test]
     fn more_search_matches_label_tag_and_keywords() {
         let cat = more(FileKind::Image, &[p("photo.png")]);
         let pdf: Vec<_> = search_more(&cat, "PDF").iter().map(|r| r.label).collect();
-        assert_eq!(pdf, ["PDF"]);
+        assert_eq!(pdf, ["PDF", "Searchable PDF"]);
         let kb: Vec<_> = search_more(&cat, "kb").iter().map(|r| r.label).collect();
         assert_eq!(kb, ["50 KB", "100 KB", "200 KB", "500 KB", "Custom size…"]);
         assert_eq!(search_more(&cat, "").len(), cat.total());

@@ -11,6 +11,8 @@ Based on branch `fix-and-phase-5-6`. The HANDOFF bugs are fixed and Phases 5 and
 - Thumbnail decode now runs off the drag path; a kind icon remains until the thumbnail is ready. Open wheels recalculate when display or DPI messages arrive. Unit tests cover asynchronous results and reflow; a real Explorer drag was skipped at the owner's request.
 - More and question cards can open while a conversion runs; conversion jobs remain serialized.
 - HEIC encoding now uses WIC and is listed only after a complete HEVC encode succeeds on a temporary image. This PC has no usable HEIF/HEVC encoder, so HEIC stays hidden here.
+- Phase 6b OCR uses Windows.Media.Ocr and writes `{stem}.txt`; Searchable PDF writes `{stem}-searchable.pdf` with the image and invisible OCR text. Both are in image More. Remove background stays hidden because no bundled ONNX runtime/model is available.
+- Image More currently offers 19 actions on this PC: 17 existing actions plus Text (OCR) and Searchable PDF. HEIC is hidden because the codec probe failed; Remove background is hidden because its engine/model is unavailable.
 - Word's HTML print path has clearer font fallbacks, heading/paragraph/list/table spacing, print margins, and bounded images. It remains an approximation: exact pagination, floating images, headers/footers, columns, text boxes, and advanced section layout may differ from Word.
 - All real-desktop checks remain unverified because the owner asked to skip Step 1. Phase 8 screenshots and Task Manager CPU measurement are still pending.
 
@@ -57,9 +59,9 @@ Based on branch `fix-and-phase-5-6`. The HANDOFF bugs are fixed and Phases 5 and
   - `phase-5-wheels-wine.png`. Wine's Direct2D draws arcs as straight edges; the labels, order, captions and muting are correct.
 
 ## Verified on Windows (automated; not real-desktop QA)
-- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (**115 passed**), `npm run build`, and `npm test` (**6 passed**) pass on the merged Phase 2 tree.
-- The HEIF/HEVC probe ran on this PC and returned unavailable. The More catalog therefore omitted HEIC and showed 17 image actions.
-- Async thumbnail result handling and wheel reflow tests passed. No Explorer drag, live display change, DPI switch, or screenshot was manually exercised.
+- Before Phase 6b integration, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (**115 passed**), `npm run build`, and `npm test` (**6 passed**) passed on the Phase 2 tree.
+- Phase 6b integration: `cargo check`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `npm run build`, and `npm test` (**6 passed**) completed. The Rust test suite was interrupted at the owner's request and has no result for this revision. The engine contributor separately reported passing OCR and searchable-PDF tests, including recognized generated text and `pdftotext` extraction.
+- The HEIF/HEVC probe ran on this PC and returned unavailable. The More catalog omits HEIC. No Explorer drag, live display change, DPI switch, or screenshot was manually exercised.
 
 ## Needs Windows (not verifiable here)
 WebView2 PrintToPdf (Word→PDF/PNG), Windows.Data.Pdf page images, `h264_mf`, real Explorer drag/drop, card focus after a drop, Recycle Bin Undo, Job Object kill on a real long encode, and DPI/multi-monitor placement.
@@ -94,14 +96,15 @@ Use the sample files from SPEC §1 (`photo.png`, `intro.mp4`, `resume.pdf`, `not
 
 **Phase 6**
 - [ ] Drop on More shows the panel. The search box has focus without a click.
-- [ ] Typing `pdf` shows `1 of 17`. Arrow keys, Enter and Esc work.
+- [ ] Typing `pdf` shows matching rows and a total that agrees with offered chips. Arrow keys, Enter and Esc work.
 - [ ] Custom size… asks inside the panel. `300 KB` gives `photo-300kb.jpg` ≤300 KB.
 - [ ] Resize to exact size… 800×600 gives `photo-800x600.png`.
 - [ ] Video More → MOV and WebM play. PDF/Word/Audio More each run one action.
+- [ ] Image Text (OCR) writes `{stem}.txt`; without an installed OCR language the card explains the Windows setting to change. Searchable PDF has searchable text.
 
 ## Known issues / spec questions
-- **HEIC hidden on this PC.** The WIC HEIF encoder plus an actual temporary HEVC encode is probed once per run. This PC's probe failed, so image More shows 17 actions; it will show 18 only where the installed codecs pass the probe.
-- **Phase 6b** (Remove background, Text OCR, Searchable PDF) is not built and stays hidden.
+- **HEIC hidden on this PC.** The WIC HEIF encoder plus an actual temporary HEVC encode is probed once per run. This PC's probe failed, so image More shows 19 actions with OCR and Searchable PDF; a successful codec probe adds one.
+- **Remove background hidden.** No redistributable offline ONNX Runtime and u2net-class model are bundled, so its action is not offered.
 - PDF More has no fit-under sizes, because there is no reliable size target (SPEC allows omitting them).
 - More/Ask opening was queued behind a running job on `fix-and-phase-5-6`; it is fixed on `finish-phases-7-8`. The queue behavior is covered by code and tests but still needs a real Windows interaction check.
 - The card window height for More is an estimate, and long search results scroll.
@@ -109,4 +112,4 @@ Use the sample files from SPEC §1 (`photo.png`, `intro.mp4`, `resume.pdf`, `not
 - The Phase 2 screenshot test rewrites `screenshots/phase-2-wheel.png`. The verify script restores it.
 
 ## Next step
-Phase 2 is complete in code. Continue with Phase 6b OCR/searchable PDF, then Phase 7 (Settings).
+Phase 6b OCR and Searchable PDF are wired and exposed; Remove background remains hidden. Continue with Phase 7 (Settings), then Phase 8 visual QA and release build/install. The owner asked to defer testing, so no real-desktop checks or screenshots should be claimed until performed.
