@@ -290,7 +290,7 @@ fn not_word(src: &Path, technical: impl Into<String>) -> EngineError {
     log_technical_error("docx::read", &technical);
     EngineError::new(
         format!("Couldn't read {}", display_name(src)),
-        "The file isn't a Word document Chalk can open, or it may be damaged. Nothing was made.",
+        "It isn't a Word document that can be opened here, or it may be damaged. Nothing was made.",
         technical,
     )
 }

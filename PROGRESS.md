@@ -13,6 +13,10 @@ Times are IST (UTC+5:30). Newest at the bottom.
   - Non-Windows hard-link fallback could leave a destination → undone if unlinking `.part` fails.
   - 85/85 tests pass under Wine.
 
-## Next
-
-Phase 5: video, PDF, Word, audio engines (SPEC §9), then Phase 6 More panel.
+- **17:55** PDF engine (lopdf): text, merge, split, compress, password (AES-128), page images through Windows.Data.Pdf.
+- **17:58** Word engine: text, HTML with embedded images, ZIP. Word → PDF/PNG prints that HTML with a hidden WebView2 (PrintToPdf).
+- **18:09** Video/audio recipes (h264_mf → libopenh264 fallback, never libx264), fit-under retries, trim, even out, join. Extra image formats (AVIF, TIFF, GIF, BMP, ICO), exact resize, 200 KB / 500 KB / 2 MB / custom fit. A single `run_job` handles every action. The manager now runs every wheel and More action, and the Done card shows the real outputs ("N pages" / "N files").
+- **18:14** Question card (password, trim, custom size, W×H) and the More panel with search, matching `more.png` / `more-search.png`. Fixed `size_label`, which showed "1024 KB" for 1 MB.
+- **18:19** Merge/Join now look muted on a single file, and the caption says why. All four new wheels render in a test. New image format tests.
+- **18:20** Cards use border-box sizing. Progress, Done and Error were 36–38 px wider than the mockups and got clipped; recaptured the screenshots.
+- **18:25** Took the product name out of three error messages (AGENT rule). Rewrote HANDOFF.md and opened the PR.

@@ -376,7 +376,7 @@ fn fit_under(
     let Some(duration) = info.duration_ms.filter(|d| *d > 0) else {
         return Err(EngineError::new(
             format!("Couldn't read {}", display_name(src)),
-            "Chalk couldn't tell how long the video is, so it can't aim for a size. Nothing was made.",
+            "Couldn't tell how long the video is, so there's no size to aim for. Nothing was made.",
             "duration unknown",
         ));
     };

@@ -223,7 +223,7 @@ pub fn write_merge(
         log_technical_error("pdf::merge", &e);
         EngineError::new(
             "Couldn't merge these PDFs.",
-            "One of them has a layout Chalk can't combine. Nothing was made.",
+            "One of them has a layout that can't be combined. Nothing was made.",
             e,
         )
     })?;
@@ -270,7 +270,7 @@ pub fn write_compress(src: &Path, dst: &Path, ctl: &JobCancellation) -> Result<u
     if bytes.len() as u64 >= original {
         return Err(EngineError::new(
             format!("Couldn't make {} smaller.", display_name(src)),
-            "It is already about as small as Chalk can make it. Nothing was made.",
+            "It is already about as small as it can get. Nothing was made.",
             format!("compressed {} >= original {}", bytes.len(), original),
         ));
     }
