@@ -284,6 +284,37 @@ where
     F: FnMut(Option<u8>),
     R: FnOnce(JobHandle),
 {
+    run_ffmpeg_to_part(
+        args,
+        src_for_err,
+        part_path,
+        final_path,
+        total_duration_ms,
+        cancel,
+        on_job_handle,
+        &mut on_progress,
+    )?;
+    let size = super::commit::commit_or_cleanup(src_for_err, part_path, final_path, cancel)?;
+    on_progress(Some(100));
+    Ok(size)
+}
+
+/// Like [`run_ffmpeg`] but stops once ffmpeg wrote `part_path` successfully;
+/// the caller checks it (for example a size target) and commits or removes it.
+#[allow(clippy::too_many_arguments)]
+pub fn run_ffmpeg_to_part<R>(
+    args: &[OsString],
+    src_for_err: &Path,
+    part_path: &Path,
+    final_path: &Path,
+    total_duration_ms: Option<u64>,
+    cancel: &JobCancellation,
+    on_job_handle: R,
+    on_progress: &mut dyn FnMut(Option<u8>),
+) -> Result<(), EngineError>
+where
+    R: FnOnce(JobHandle),
+{
     let name = display_name(src_for_err);
     if cancel.is_cancelled() {
         return Err(cancelled_error(src_for_err));
@@ -440,26 +471,11 @@ where
         let _ = file.sync_all();
     }
 
-    let size = cancel
-        .commit_part_file(part_path, final_path)
-        .map_err(|e| {
-            cleanup_part(part_path);
-            if cancel.is_cancelled() {
-                return cancelled_error(src_for_err);
-            }
-            log_technical_error("ffmpeg/commit", &e);
-            EngineError::new(
-                format!("Couldn't write {}", display_name(final_path)),
-                "Something went wrong while saving the new file. Nothing was made.",
-                e,
-            )
-        })?;
-
-    on_progress(Some(100));
-    Ok(size)
+    let _ = final_path;
+    Ok(())
 }
 
-fn cleanup_part(part: &Path) {
+pub(crate) fn cleanup_part(part: &Path) {
     let _ = fs::remove_file(part);
 }
 

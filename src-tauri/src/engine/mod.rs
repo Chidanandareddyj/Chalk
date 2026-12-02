@@ -5,11 +5,62 @@ pub mod commit;
 pub mod docx;
 pub mod ffmpeg;
 pub mod image;
+pub mod media;
 pub mod pdf;
+pub mod run;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
+
+/// Answers from the small question card (SPEC.md §6.1 Custom size / Resize,
+/// §6.3 Password, §6.5 Trim). `Debug` never prints the password.
+#[derive(Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobParams {
+    pub password: Option<String>,
+    pub start_ms: Option<u64>,
+    pub end_ms: Option<u64>,
+    pub target_bytes: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+impl std::fmt::Debug for JobParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobParams")
+            .field("password", &self.password.as_ref().map(|_| "***"))
+            .field("start_ms", &self.start_ms)
+            .field("end_ms", &self.end_ms)
+            .field("target_bytes", &self.target_bytes)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish()
+    }
+}
+
+/// `1 MB` / `300 KB` for copy, from bytes (1 KB = 1024 bytes, as the tiles).
+pub fn size_label(bytes: u64) -> String {
+    const MB: u64 = 1_048_576;
+    if bytes >= MB && bytes.is_multiple_of(MB / 10) {
+        let tenths = bytes / (MB / 10);
+        if tenths.is_multiple_of(10) {
+            format!("{} MB", tenths / 10)
+        } else {
+            format!("{}.{} MB", tenths / 10, tenths % 10)
+        }
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
+}
+
+/// File-name suffix for a size target: `300 KB` → `-300kb`, `1.5 MB` → `-1.5mb`.
+pub fn size_suffix(bytes: u64) -> String {
+    format!(
+        "-{}",
+        size_label(bytes).replace(' ', "").to_ascii_lowercase()
+    )
+}
 
 /// Plain-English failure for the error card, plus a technical line for the log.
 ///
