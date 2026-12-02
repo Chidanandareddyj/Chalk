@@ -1,12 +1,12 @@
 # Handoff
 
-Phases 0–4 are implemented. Phase 5 (other wheels/engines) must not start until the owner says so.
+Phase 3 and Phase 4 implementation work is concluded at the current commits. Phase 5 (other wheels/engines) must not start until the owner says so.
 
 ## Now
 
-Phase 3 done in code: dropping on an image tile runs a real job that writes `photo-100kb.jpg` next to the untouched original, with a progress card during the job and a done card with real sizes plus Open / Show in Explorer / Copy / Undo. Phase 4 done in code: cancel kills the work and removes `.part`, Undo recycles only the outputs, errors show the error card with Try again, and output names collide as `-2`, `-3`, …
+Phase 3: dropping on an image tile runs a real job that writes `photo-100kb.jpg` next to the untouched original, with a progress card during work and a done card with real sizes plus Open / Show in Explorer / Copy / Undo. Phase 4: cancel and output commit are synchronized in `1424c87`; Undo recycles only recorded outputs, errors show the error card with Try again, and output names collide as `-2`, `-3`, …
 
-Two DoD items still need a human on a real desktop: the manual Recycle Bin check and the owner’s visual review of the three new screenshots against the mockups. This agent could not render the PNGs (no image support in this harness), so pixel fidelity is unverified — see "Outstanding".
+The owner asked to skip further tests and desktop acceptance checks and conclude Phases 3/4. The last recorded checks at `1424c87` were 80 Rust tests, formatting, Clippy, and build; no further checks were run. This closes implementation work, but does not claim the remaining manual DoD items passed. See "Outstanding" for the known cancellation cleanup risks, live checks, and clipped screenshots.
 
 ## Works
 
@@ -46,8 +46,9 @@ The captures are card-region crops; the mockups are full 1440×900 screens, so a
 
 - **Recycle Bin manual check — OUTSTANDING.** Undo calls the real `IFileOperation`/`FOF_ALLOWUNDO` path and the test confirms the file leaves its folder, but nobody has opened the Recycle Bin on a real desktop to confirm the file is actually there and restorable. DoD requires this manual check.
 - **Real Explorer drag still not automated.** Same caveat as Phase 2: drop→job is wired through `DropOutcome` and covered by unit/integration tests, but no live Explorer drag has been run in this harness. Needs one manual `photo.png` drag on the desktop.
-- **Card actions not exercised live.** Open / Show in Explorer / Copy / Undo and the UI-level Cancel / Try again buttons are wired and unit-tested at the manager/engine layer, but no one has clicked them on the real desktop against a real done/error card. Remains outstanding pending the acceptance pass.
-- **Visual match unverified.** This environment cannot render images, so progress/done/error cards are compared to mockups only by code/tokens, not pixels. If the owner spots a gap, fix in Phase 8 or on request — do not restyle silently.
+- **Card actions not exercised live.** Open / Show in Explorer / Copy / Undo and the UI-level Cancel / Try again buttons are wired and unit-tested at the manager/engine layer, but no one has clicked them on the real desktop against a real done/error card. The owner asked to skip the acceptance pass; do not treat these as verified.
+- **Cancellation cleanup risks remain in the committed code (`1424c87`).** The Copilot review found that cleanup tracks output paths rather than file identities, so an externally replaced destination could be deleted; cleanup failures are logged while Cancel still hides the card; and the non-Windows hard-link fallback can leave a destination if unlinking `.part` fails. These were not changed after the owner asked to stop further checks and conclude the phases.
+- **Visual match unverified.** The progress and error crops omit right-side card content and controls, so the screenshots cannot establish a visual match. The owner asked to skip further acceptance checks; recapture and compare before visual sign-off.
 - **FFmpeg path is plumbed but not exercised end-to-end** for video/audio (Phase 5). `h264_mf` remains the shipped encoder per `NOTICE`.
 - **Pre-Phase-5 blocker — FFmpeg deletes the destination before running** (`engine/ffmpeg.rs` ~line 295: `let _ = fs::remove_file(final_path)`). If the job is then cancelled or fails, a pre-existing user file at that path is already gone. The image engine now uses no-replace `MoveFileW`; the FFmpeg path needs the same treatment (planned unique temp output + atomic no-replace commit) before Phase 5 video/audio work. Not changed in `1424c87`.
 - **All 8 image-wheel tiles are live, not just the fits.** `catalog.rs` shows JPG / PDF / WebP / Compress / More / 1 MB / 100 KB / 50 KB, and `engine/image.rs::run_image_action` implements every non-More action (convert, compress, `to_pdf`, three `fit_under` sizes). Phase 5 still owns the other file types' wheels and FFmpeg-backed engines.
