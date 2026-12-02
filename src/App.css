@@ -212,6 +212,48 @@ button {
   margin: 10px 0 14px;
 }
 
+/* Hint card (tray or puck click) */
+
+.lab-yellow {
+  color: var(--yellow);
+}
+
+.hint-card {
+  width: 300px;
+  padding: 16px 18px 14px;
+}
+
+.hint-card .title {
+  font-size: 18px;
+  margin: 6px 0 12px;
+}
+
+.hint-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.btn-hint-primary {
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 99px;
+  border: none;
+  background: var(--yellow);
+  color: var(--slate);
+  font-weight: 700;
+  font-size: 13.5px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.btn-hint-primary:hover {
+  filter: brightness(1.06);
+}
+
+.hint-actions .btn-quiet {
+  height: 32px;
+}
+
 /* Done card */
 
 .done-card {

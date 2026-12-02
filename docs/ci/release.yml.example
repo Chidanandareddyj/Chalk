@@ -1,0 +1,66 @@
+name: Build Windows installer
+
+# Builds the per-user NSIS installer on a Windows runner and attaches it to the
+# GitHub release for the tag. Marked as a pre-release until the owner says otherwise.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach the installer to (for example v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build the NSIS installer
+        run: npm run tauri build -- --bundles nsis
+
+      - name: Attach the installer to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          installer=$(ls src-tauri/target/release/bundle/nsis/*-setup.exe | head -n 1)
+          echo "Installer: $installer"
+          # The release is normally created by hand right after the tag. If it
+          # is missing, create it as a pre-release so the upload still works.
+          for i in 1 2 3 4 5; do
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then break; fi
+            sleep 10
+          done
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --prerelease --title "$RELEASE_TAG" \
+              --notes "Windows installer built by CI. Pre-release."
+          fi
+          gh release upload "$RELEASE_TAG" "$installer" --clobber

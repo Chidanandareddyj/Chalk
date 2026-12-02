@@ -29,9 +29,9 @@ pub enum Surface {
     More,
     /// Small question before a job (password, trim, custom size, resize).
     Ask,
-    /// Settings card (later phase).
-    #[allow(dead_code)]
     Settings,
+    /// Small idle card from a tray or puck click: "Drop a file on the puck".
+    Hint,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -296,6 +296,50 @@ impl JobManager {
 
     fn current_corner(&self) -> Corner {
         load_corner(&self.corner)
+    }
+
+    /// Show the idle hint card above the puck. Never replaces a card that
+    /// belongs to a job (progress, question, More, done, error): those keep
+    /// the card window and the click is ignored. An open Settings card just
+    /// gets keyboard focus back.
+    pub fn open_hint(&self, paused: bool) {
+        let current = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|s| s.current_card.as_ref().map(|c| c.surface));
+        match hint_decision(current) {
+            HintDecision::Show => {}
+            HintDecision::FocusExisting => {
+                crate::card_window::focus_card(&self.app);
+                return;
+            }
+            HintDecision::Ignore => return,
+        }
+        show(
+            &self.app,
+            &self.state,
+            UiShowPayload {
+                surface: Surface::Hint,
+                payload: serde_json::json!({ "paused": paused }),
+            },
+        );
+        crate::card_window::show_card(&self.app, self.current_corner(), HINT_W, HINT_H);
+        crate::card_window::focus_card(&self.app);
+    }
+
+    /// Hide the card only when it is the hint card (used by Pause / Resume so
+    /// the card does not say the wrong thing).
+    pub fn close_hint(&self) {
+        let is_hint = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|s| s.current_card.as_ref().map(|c| c.surface))
+            == Some(Surface::Hint);
+        if is_hint {
+            self.dismiss(&self.app);
+        }
     }
 
     pub fn open_settings(&self, settings: crate::settings::Settings) {
@@ -616,6 +660,22 @@ fn load_corner(corner: &Arc<Mutex<Corner>>) -> Corner {
     corner.lock().map(|value| *value).unwrap_or_default()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum HintDecision {
+    Show,
+    FocusExisting,
+    Ignore,
+}
+
+/// What a tray or puck click does given the card that is up right now.
+fn hint_decision(current: Option<Surface>) -> HintDecision {
+    match current {
+        None | Some(Surface::Hint) => HintDecision::Show,
+        Some(Surface::Settings) => HintDecision::FocusExisting,
+        Some(_) => HintDecision::Ignore,
+    }
+}
+
 fn show(app: &AppHandle, state: &Arc<Mutex<ManagerState>>, payload: UiShowPayload) {
     if let Ok(mut s) = state.lock() {
         s.current_card = Some(payload.clone());
@@ -631,6 +691,8 @@ fn emit_progress(app: &AppHandle, payload: &ProgressPayload) {
 const ASK_W: f32 = 340.0;
 const ASK_H: f32 = 250.0;
 const MORE_W: f32 = 440.0;
+const HINT_W: f32 = 300.0;
+const HINT_H: f32 = 124.0;
 const SETTINGS_W: f32 = 560.0;
 const SETTINGS_H: f32 = 480.0;
 
@@ -1441,6 +1503,26 @@ fn badge(action: ActionId, params: &JobParams) -> Option<String> {
 mod tests {
     use super::*;
     use image::{ImageBuffer, Rgba};
+
+    #[test]
+    fn hint_only_replaces_nothing_or_itself() {
+        assert_eq!(hint_decision(None), HintDecision::Show);
+        assert_eq!(hint_decision(Some(Surface::Hint)), HintDecision::Show);
+        assert_eq!(
+            hint_decision(Some(Surface::Settings)),
+            HintDecision::FocusExisting
+        );
+        for busy in [
+            Surface::Progress,
+            Surface::Done,
+            Surface::Error,
+            Surface::More,
+            Surface::Ask,
+        ] {
+            assert_eq!(hint_decision(Some(busy)), HintDecision::Ignore, "{busy:?}");
+        }
+    }
+
     use std::fs;
 
     fn temp_dir(tag: &str) -> PathBuf {
