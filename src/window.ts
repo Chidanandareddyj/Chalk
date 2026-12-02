@@ -1,4 +1,4 @@
-export type Surface = "progress" | "done" | "error" | "more" | "ask" | "settings";
+export type Surface = "progress" | "done" | "error" | "more" | "ask" | "settings" | "hint";
 
 export type ProgressPayload = {
   jobId: string;
@@ -28,6 +28,10 @@ export type ErrorPayload = {
   meta: string;
   elapsedMs: number;
   originalPath: string;
+};
+
+export type HintPayload = {
+  paused: boolean;
 };
 
 export type UiShowPayload = {

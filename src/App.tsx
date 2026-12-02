@@ -4,6 +4,7 @@ import "./App.css";
 import type {
   AskPayload,
   DonePayload,
+  HintPayload,
   MorePayload,
   ErrorPayload,
   ProgressPayload,
@@ -17,6 +18,8 @@ import { ErrorCard } from "./cards/ErrorCard";
 import { MorePanel } from "./cards/MorePanel";
 import { AskCard } from "./cards/AskCard";
 import { SettingsPanel } from "./cards/SettingsPanel";
+import { HintCard } from "./cards/HintCard";
+import { closesOnAway, shouldDismissOnBlur } from "./lib/away";
 import { dismiss } from "./lib/ipc";
 
 type CardState = {
@@ -149,6 +152,9 @@ const DEMO_PAYLOADS: Record<string, { surface: Surface; payload: unknown }> = {
       inMore: true,
     }),
   },
+  hint: { surface: "hint", payload: { paused: false } satisfies HintPayload },
+  paused: { surface: "hint", payload: { paused: true } satisfies HintPayload },
+  settings: { surface: "settings", payload: {} },
   error: {
     surface: "error",
     payload: {
@@ -237,6 +243,26 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [card?.surface]);
 
+  // Hint and Settings close on Esc and on click-away. The demo pages stay up.
+  const awaySurface = card?.surface;
+  useEffect(() => {
+    if (!closesOnAway(awaySurface)) return;
+    if (new URLSearchParams(window.location.search).has("demo")) return;
+    const shownAt = Date.now();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") void dismiss();
+    };
+    const onBlur = () => {
+      if (shouldDismissOnBlur(shownAt, Date.now())) void dismiss();
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [awaySurface]);
+
   const shownProgress =
     card?.surface === "progress" && progressPayload
       ? { ...progressPayload, elapsedMs }
@@ -261,6 +287,7 @@ export default function App() {
         />
       )}
       {card?.surface === "settings" && <SettingsPanel />}
+      {card?.surface === "hint" && <HintCard hint={card.payload as HintPayload} />}
     </div>
   );
 }
