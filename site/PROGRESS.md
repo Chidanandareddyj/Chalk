@@ -18,3 +18,12 @@ Target: Vercel, project root `site/`, static output in `site/dist/`.
 - HEIC and Remove background are intentionally absent.
 - No invented download counts, reviews, testimonials or usage stats. The only figures on the page come from the demo sample (2.4 MB → 96 KB) and the live GitHub star count.
 - Video files are excluded from the JS budget. Total JS target is under 100 KB gzipped.
+
+## Completion log
+
+- 2026-12-03: Finished the interactive demo, file-type actions, privacy facts and policy, screenshots lightbox, FAQ, footer, and Vercel route for `/privacy`.
+- 2026-12-03: `npm run build` passes. Production JavaScript is 79.83 KB gzipped; CSS is 9.68 KB gzipped. The video files are separate media assets.
+- 2026-12-03: Responsive and accessibility scan passed at 360, 390, 768, 1024, 1280, 1440, and 1920 px. Mouse drag, keyboard selection, and touch two-tap demo flows each produced the sample output.
+- 2026-12-03: Lighthouse 13.7 latest completed run: mobile 95 performance / 100 accessibility; desktop 100 / 100. This was before the final progress card cleanup that removed its visible synthetic percentage; the build passed after that cleanup.
+- 2026-12-03: Captured each section and the demo states at 390 px and 1440 px under `screenshots/` and reviewed them.
+- The canonical host is still a documented GitHub Pages placeholder. Update it in the listed metadata and crawler files when the Vercel domain is known. No deployment was made.
