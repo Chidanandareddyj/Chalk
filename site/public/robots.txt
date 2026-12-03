@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://chidanandareddyj.github.io/Chalk/sitemap.xml

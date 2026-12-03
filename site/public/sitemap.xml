@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Canonical host is a placeholder for the repository owner's GitHub Pages URL.
+     Before launch, replace it with the final Vercel domain here and in
+     robots.txt, index.html and privacy/index.html. -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://chidanandareddyj.github.io/Chalk/</loc>
+    <lastmod>2026-12-03</lastmod>
+  </url>
+  <url>
+    <loc>https://chidanandareddyj.github.io/Chalk/privacy</loc>
+    <lastmod>2026-12-03</lastmod>
+  </url>
+</urlset>

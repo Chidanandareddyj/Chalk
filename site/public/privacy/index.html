@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Privacy Policy — Chalk</title>
+    <meta
+      name="description"
+      content="Chalk's privacy policy. Chalk collects no data: no account, no ads, no analytics, no uploads. Files are read only when you drop them, and originals are never changed."
+    />
+    <meta name="robots" content="index,follow" />
+    <meta name="theme-color" content="#1A2421" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="canonical" href="https://chidanandareddyj.github.io/Chalk/privacy" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" href="/icon-192.png" type="image/png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <style>
+      @font-face {
+        font-family: "Atkinson Hyperlegible";
+        src: url("/fonts/AtkinsonHyperlegible-Regular.woff2") format("woff2");
+        font-weight: 400;
+        font-style: normal;
+        font-display: swap;
+      }
+
+      @font-face {
+        font-family: "Atkinson Hyperlegible";
+        src: url("/fonts/AtkinsonHyperlegible-Bold.woff2") format("woff2");
+        font-weight: 700;
+        font-style: normal;
+        font-display: swap;
+      }
+
+      @font-face {
+        font-family: "Fraunces";
+        src: url("/fonts/Fraunces-Italic.woff2") format("woff2");
+        font-weight: 500;
+        font-style: italic;
+        font-display: swap;
+      }
+
+      @font-face {
+        font-family: "Space Mono";
+        src: url("/fonts/SpaceMono-Regular.woff2") format("woff2");
+        font-weight: 400;
+        font-style: normal;
+        font-display: swap;
+      }
+
+      @font-face {
+        font-family: "Space Mono";
+        src: url("/fonts/SpaceMono-Bold.woff2") format("woff2");
+        font-weight: 700;
+        font-style: normal;
+        font-display: swap;
+      }
+
+      :root {
+        --slate: #1a2421;
+        --board: #22302c;
+        --line: #3a4a45;
+        --chalk: #eee9da;
+        --muted: #aab5ac;
+        --yellow: #f4d35e;
+        --pink: #f4a3a3;
+        --paper: #f7f1e1;
+        --pen: #24324a;
+        --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.08 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html {
+        -webkit-text-size-adjust: 100%;
+      }
+
+      body {
+        margin: 0;
+        min-width: 320px;
+        background-color: var(--slate);
+        background-image: var(--grain);
+        color: var(--chalk);
+        font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
+        font-size: 18px;
+        line-height: 1.65;
+        text-rendering: optimizeLegibility;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .page {
+        width: min(100% - 48px, 720px);
+        margin-inline: auto;
+        padding-block: 48px 96px;
+      }
+
+      .back {
+        display: inline-block;
+        margin-bottom: 40px;
+        font-size: 15.5px;
+        font-weight: 700;
+        color: var(--muted);
+        text-decoration: none;
+        border-bottom: 1px solid rgba(170, 181, 172, 0.45);
+        padding-bottom: 2px;
+      }
+
+      .back:hover,
+      .back:focus-visible {
+        color: var(--chalk);
+        border-color: var(--yellow);
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        margin-bottom: 28px;
+      }
+
+      .brand img {
+        width: 56px;
+        height: 56px;
+        border-radius: 12px;
+      }
+
+      .brand span {
+        font-family: "Space Mono", monospace;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+
+      h1,
+      h2,
+      p,
+      ul {
+        margin: 0;
+      }
+
+      h1 {
+        font-family: "Fraunces", Georgia, serif;
+        font-style: italic;
+        font-weight: 500;
+        font-size: clamp(2.6rem, 9vw, 4rem);
+        line-height: 1;
+        letter-spacing: -0.02em;
+        text-wrap: balance;
+      }
+
+      .updated {
+        margin-top: 18px;
+        font-family: "Space Mono", monospace;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+
+      .lede {
+        margin-top: 26px;
+        font-size: 1.15rem;
+        color: var(--chalk);
+      }
+
+      .short {
+        margin-top: 36px;
+        padding: 22px 24px;
+        border-left: 3px solid var(--yellow);
+        border-radius: 0 10px 10px 0;
+        background: var(--board);
+        border-top: 1px solid var(--line);
+        border-right: 1px solid var(--line);
+        border-bottom: 1px solid var(--line);
+      }
+
+      .short h2 {
+        margin-bottom: 10px;
+      }
+
+      section {
+        margin-top: 44px;
+      }
+
+      h2 {
+        font-size: 1.2rem;
+        font-weight: 700;
+        line-height: 1.3;
+        letter-spacing: 0.01em;
+        color: var(--chalk);
+      }
+
+      section p,
+      section ul {
+        margin-top: 14px;
+      }
+
+      ul {
+        padding-left: 1.25em;
+      }
+
+      li + li {
+        margin-top: 9px;
+      }
+
+      li::marker {
+        color: var(--yellow);
+      }
+
+      a {
+        color: var(--yellow);
+        text-decoration-thickness: 1px;
+        text-underline-offset: 0.18em;
+        overflow-wrap: anywhere;
+      }
+
+      a:hover {
+        color: var(--yellow);
+      }
+
+      code {
+        font-family: "Space Mono", ui-monospace, monospace;
+        font-size: 0.86em;
+        color: var(--chalk);
+        background: rgba(58, 74, 69, 0.55);
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        padding: 0.1em 0.36em;
+        overflow-wrap: anywhere;
+      }
+
+      :focus-visible {
+        outline: 3px solid var(--yellow);
+        outline-offset: 3px;
+        border-radius: 3px;
+      }
+
+      ::selection {
+        background: var(--yellow);
+        color: var(--slate);
+      }
+
+      @media (max-width: 480px) {
+        body {
+          font-size: 17px;
+        }
+
+        .page {
+          width: min(100% - 36px, 720px);
+          padding-block: 32px 72px;
+        }
+
+        .back {
+          margin-bottom: 30px;
+        }
+
+        .short {
+          padding: 18px 18px;
+        }
+      }
+
+      @media print {
+        @page {
+          margin: 18mm;
+        }
+
+        body {
+          background: #fff;
+          background-image: none;
+          color: #111;
+          font-size: 11.5pt;
+          line-height: 1.5;
+        }
+
+        .page {
+          width: 100%;
+          max-width: none;
+          padding: 0;
+        }
+
+        .back,
+        .brand span {
+          display: none;
+        }
+
+        .brand img {
+          width: 40px;
+          height: 40px;
+        }
+
+        .brand {
+          margin-bottom: 16px;
+        }
+
+        h1,
+        h2 {
+          color: #111;
+        }
+
+        h1 {
+          font-size: 30pt;
+        }
+
+        .updated,
+        li::marker {
+          color: #444;
+        }
+
+        .short {
+          background: #fff;
+          border: 1px solid #999;
+          border-left: 3px solid #111;
+        }
+
+        a {
+          color: #111;
+          text-decoration: underline;
+        }
+
+        code {
+          color: #111;
+          background: #f2f2f2;
+          border-color: #bbb;
+        }
+
+        section {
+          margin-top: 24px;
+        }
+
+        h2 {
+          break-after: avoid;
+        }
+
+        li,
+        p {
+          break-inside: avoid;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="page">
+      <a class="back" href="/">← Back to Chalk</a>
+
+      <div class="brand">
+        <img src="/icon-192.png" width="56" height="56" alt="Chalk app icon" />
+        <span>Chalk</span>
+      </div>
+
+      <h1>Privacy Policy</h1>
+      <p class="updated">Last updated: 3 December 2026</p>
+
+      <p class="lede">Chalk is a free, open-source Windows app made by Chidananda Reddy Jonnala.</p>
+
+      <div class="short">
+        <h2>The short version</h2>
+        <p>
+          Chalk does not collect, send or share your data. It has no account, no ads and no
+          analytics. It does not upload your files.
+        </p>
+      </div>
+
+      <section aria-labelledby="files">
+        <h2 id="files">What Chalk does with your files</h2>
+        <ul>
+          <li>Chalk reads a file only when you drop it on the puck.</li>
+          <li>Chalk makes the new file on your PC, in the same folder as the original.</li>
+          <li>Chalk never changes, moves or deletes the original.</li>
+          <li>
+            Some actions use temporary files in your Windows temp folder while they run. Chalk
+            tries to remove them when the action ends.
+          </li>
+          <li>
+            If you lock a PDF with a password, Chalk uses the password once, to make the new file.
+            It does not save the password.
+          </li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="saves">
+        <h2 id="saves">What Chalk saves on your PC</h2>
+        <p>Chalk saves two settings in <code>%APPDATA%\<wbr />Chalk\<wbr />settings.json</code>:</p>
+        <ul>
+          <li>the screen corner you chose for the puck</li>
+          <li>whether Chalk starts with Windows</li>
+        </ul>
+        <p>
+          If you turn on "Start with Windows", Chalk adds one entry for your user account to the
+          Windows startup list
+          (<code>HKEY_CURRENT_USER\<wbr />Software\<wbr />Microsoft\<wbr />Windows\<wbr />CurrentVersion\<wbr />Run</code>). If you
+          turn it off, Chalk removes the entry.
+        </p>
+      </section>
+
+      <section aria-labelledby="does-not">
+        <h2 id="does-not">What Chalk does not do</h2>
+        <ul>
+          <li>It does not connect to the internet to send your data.</li>
+          <li>It does not use cookies, trackers or advertising IDs.</li>
+          <li>It does not read your contacts, location, camera or microphone.</li>
+          <li>It does not send crash reports.</li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="other-software">
+        <h2 id="other-software">Other software in Chalk</h2>
+        <p>
+          Chalk uses FFmpeg (a program for video and audio) and Windows features such as Windows
+          text recognition, the Windows PDF reader and Microsoft Edge WebView2. They run on your
+          PC. Chalk does not send files to them over a network. Windows and Microsoft Edge WebView2
+          have their own privacy policies from Microsoft.
+        </p>
+      </section>
+
+      <section aria-labelledby="children">
+        <h2 id="children">Children</h2>
+        <p>Chalk does not ask for any personal data, from anyone.</p>
+      </section>
+
+      <section aria-labelledby="changes">
+        <h2 id="changes">Changes to this policy</h2>
+        <p>
+          If this policy changes, the new version will be in this file in the Chalk repository,
+          with a new date at the top.
+        </p>
+      </section>
+
+      <section aria-labelledby="contact">
+        <h2 id="contact">Contact</h2>
+        <p>
+          Open an issue at
+          <a href="https://github.com/Chidanandareddyj/Chalk/issues" rel="noopener"
+            >https://github.com/<wbr />Chidanandareddyj/<wbr />Chalk/issues</a
+          >
+        </p>
+      </section>
+
+    </main>
+  </body>
+</html>
