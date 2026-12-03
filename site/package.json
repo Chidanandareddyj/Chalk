@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "shoot": "node scripts/shoot.mjs"
   },
   "dependencies": {
     "react": "^19.1.1",
@@ -16,6 +17,7 @@
     "@types/react": "^19.1.10",
     "@types/react-dom": "^19.1.7",
     "@vitejs/plugin-react": "^5.0.0",
+    "playwright-core": "^1.65.2",
     "typescript": "^5.9.2",
     "vite": "^7.1.3"
   }

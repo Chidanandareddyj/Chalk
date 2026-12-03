@@ -116,9 +116,20 @@ p {
   margin-inline: auto;
 }
 
+section[id],
+main[id] {
+  scroll-margin-top: 86px;
+}
+
+main:focus {
+  outline: none;
+}
+
 .section {
   position: relative;
   padding-block: clamp(72px, 10vw, 128px);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 820px;
 }
 
 .section--dark {
@@ -282,8 +293,8 @@ p {
 }
 
 .btn--primary:hover {
-  background: #f8dd7d;
-  border-color: #f8dd7d;
+  background: var(--yellow);
+  border-color: var(--yellow);
   color: var(--slate);
 }
 

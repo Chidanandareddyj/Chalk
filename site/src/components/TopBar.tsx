@@ -71,7 +71,7 @@ export default function TopBar() {
   return (
     <header className="topbar">
       <div className="container topbar-inner">
-        <a className="brand" href="#top" aria-label="Chalk, back to the top">
+        <a className="brand" href="#top" aria-label="Chalk Windows, back to the top">
           <img src="/icon-192.png" width="30" height="30" alt="" />
           <span className="brand-name">Chalk</span>
           <span className="brand-note">Windows</span>
@@ -85,8 +85,8 @@ export default function TopBar() {
             rel="noreferrer"
             aria-label={
               stars === null
-                ? "Chalk on GitHub"
-                : `Chalk on GitHub, ${stars.toLocaleString("en-US")} stars`
+                ? "GitHub"
+                : `GitHub, ${stars.toLocaleString("en-US")} stars`
             }
           >
             <GitHubMark />
@@ -103,7 +103,13 @@ export default function TopBar() {
               </span>
             )}
           </a>
-          <a className="btn btn--primary topbar-cta" href={RELEASE} target="_blank" rel="noreferrer">
+          <a
+            className="btn btn--primary topbar-cta"
+            href={RELEASE}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="Download for Windows"
+          >
             <DownloadIcon />
             <span className="topbar-cta-long">Download for Windows</span>
             <span className="topbar-cta-short" aria-hidden="true">

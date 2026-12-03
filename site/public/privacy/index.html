@@ -19,7 +19,7 @@
     <style>
       @font-face {
         font-family: "Atkinson Hyperlegible";
-        src: url("/fonts/AtkinsonHyperlegible-Regular.ttf") format("truetype");
+        src: url("/fonts/AtkinsonHyperlegible-Regular.woff2") format("woff2");
         font-weight: 400;
         font-style: normal;
         font-display: swap;
@@ -27,7 +27,7 @@
 
       @font-face {
         font-family: "Atkinson Hyperlegible";
-        src: url("/fonts/AtkinsonHyperlegible-Bold.ttf") format("truetype");
+        src: url("/fonts/AtkinsonHyperlegible-Bold.woff2") format("woff2");
         font-weight: 700;
         font-style: normal;
         font-display: swap;
@@ -35,7 +35,7 @@
 
       @font-face {
         font-family: "Fraunces";
-        src: url("/fonts/Fraunces-Italic.ttf") format("truetype");
+        src: url("/fonts/Fraunces-Italic.woff2") format("woff2");
         font-weight: 500;
         font-style: italic;
         font-display: swap;
@@ -43,7 +43,7 @@
 
       @font-face {
         font-family: "Space Mono";
-        src: url("/fonts/SpaceMono-Regular.ttf") format("truetype");
+        src: url("/fonts/SpaceMono-Regular.woff2") format("woff2");
         font-weight: 400;
         font-style: normal;
         font-display: swap;
@@ -51,7 +51,7 @@
 
       @font-face {
         font-family: "Space Mono";
-        src: url("/fonts/SpaceMono-Bold.ttf") format("truetype");
+        src: url("/fonts/SpaceMono-Bold.woff2") format("woff2");
         font-weight: 700;
         font-style: normal;
         font-display: swap;
@@ -219,10 +219,11 @@
         color: var(--yellow);
         text-decoration-thickness: 1px;
         text-underline-offset: 0.18em;
+        overflow-wrap: anywhere;
       }
 
       a:hover {
-        color: #f8dd7d;
+        color: var(--yellow);
       }
 
       code {
@@ -273,6 +274,7 @@
 
         body {
           background: #fff;
+          background-image: none;
           color: #111;
           font-size: 11.5pt;
           line-height: 1.5;
@@ -301,6 +303,10 @@
         h1,
         h2 {
           color: #111;
+        }
+
+        h1 {
+          font-size: 30pt;
         }
 
         .updated,
@@ -381,7 +387,7 @@
 
       <section aria-labelledby="saves">
         <h2 id="saves">What Chalk saves on your PC</h2>
-        <p>Chalk saves two settings in <code>%APPDATA%\Chalk\settings.json</code>:</p>
+        <p>Chalk saves two settings in <code>%APPDATA%\<wbr />Chalk\<wbr />settings.json</code>:</p>
         <ul>
           <li>the screen corner you chose for the puck</li>
           <li>whether Chalk starts with Windows</li>
@@ -389,7 +395,7 @@
         <p>
           If you turn on "Start with Windows", Chalk adds one entry for your user account to the
           Windows startup list
-          (<code>HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run</code>). If you
+          (<code>HKEY_CURRENT_USER\<wbr />Software\<wbr />Microsoft\<wbr />Windows\<wbr />CurrentVersion\<wbr />Run</code>). If you
           turn it off, Chalk removes the entry.
         </p>
       </section>
@@ -432,8 +438,8 @@
         <p>
           Open an issue at
           <a href="https://github.com/Chidanandareddyj/Chalk/issues" rel="noopener"
-            >https://github.com/Chidanandareddyj/Chalk/issues</a
-          >.
+            >https://github.com/<wbr />Chidanandareddyj/<wbr />Chalk/issues</a
+          >
         </p>
       </section>
 

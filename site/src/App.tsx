@@ -1,6 +1,6 @@
 import TopBar from "./components/TopBar";
 import Hero from "./components/Hero";
-import Demo from "./components/Demo";
+import Demo from "./components/DemoStub";
 import WorksWith from "./components/WorksWith";
 import PrivateByDesign from "./components/PrivateByDesign";
 import Screenshots from "./components/Screenshots";

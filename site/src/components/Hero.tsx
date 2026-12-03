@@ -39,11 +39,27 @@ function SoundIcon({ on }: { on: boolean }) {
   );
 }
 
+function PlaybackIcon({ playing }: { playing: boolean }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      {playing ? (
+        <path d="M4.5 3.5h2v9h-2zm5 0h2v9h-2z" fill="currentColor" />
+      ) : (
+        <path d="M5 3.2v9.6L13 8z" fill="currentColor" />
+      )}
+    </svg>
+  );
+}
+
 export default function Hero() {
   const [narrow, setNarrow] = useState(
     () => typeof window !== "undefined" && window.matchMedia("(max-width: 700px)").matches,
   );
   const [muted, setMuted] = useState(true);
+  const [reducedMotion, setReducedMotion] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+  const [playing, setPlaying] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   useEffect(() => {
@@ -56,10 +72,39 @@ export default function Hero() {
     return () => query.removeEventListener("change", onChange);
   }, []);
 
+  useEffect(() => {
+    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = (event: MediaQueryListEvent) => setReducedMotion(event.matches);
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
+
   const src = narrow
     ? "/media/chalk-launch-vertical-1080x1350.mp4"
     : "/media/chalk-launch.mp4";
   const poster = narrow ? "/media/poster-vertical.webp" : "/media/poster-horizontal.webp";
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (reducedMotion) {
+      video.pause();
+      setPlaying(false);
+      return;
+    }
+    video.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+  }, [reducedMotion, src]);
+
+  function togglePlayback() {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) {
+      video.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+    } else {
+      video.pause();
+      setPlaying(false);
+    }
+  }
 
   function toggleSound() {
     const video = videoRef.current;
@@ -68,7 +113,7 @@ export default function Hero() {
     video.muted = next;
     setMuted(next);
     if (!next) {
-      video.play().catch(() => {
+      video.play().then(() => setPlaying(true)).catch(() => {
         /* Autoplay with sound may be blocked; the control still reflects the change. */
       });
     }
@@ -124,28 +169,42 @@ export default function Hero() {
             </div>
             <div className="player-screen">
               <video
+                {...({ fetchpriority: "high" } as Record<string, string>)}
                 key={src}
                 ref={videoRef}
                 src={src}
                 poster={poster}
-                autoPlay
+                autoPlay={!reducedMotion}
                 muted={muted}
                 loop
                 playsInline
                 preload="metadata"
                 aria-label="Chalk in action: a photo is dragged onto the corner puck, shrunk under 100 KB, and saved next to the original."
                 aria-describedby="video-description"
+                onPlay={() => setPlaying(true)}
+                onPause={() => setPlaying(false)}
               />
-              <button
-                type="button"
-                className="sound-toggle"
-                onClick={toggleSound}
-                aria-pressed={!muted}
-                aria-label={muted ? "Turn sound on" : "Turn sound off"}
-              >
-                <SoundIcon on={!muted} />
-                <span>{muted ? "Sound off" : "Sound on"}</span>
-              </button>
+              <div className="player-controls">
+                <button
+                  type="button"
+                  className="player-toggle"
+                  onClick={togglePlayback}
+                  aria-label={playing ? "Pause video" : "Play video"}
+                >
+                  <PlaybackIcon playing={playing} />
+                  <span>{playing ? "Pause" : "Play"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="player-toggle sound-toggle"
+                  onClick={toggleSound}
+                  aria-pressed={!muted}
+                  aria-label={muted ? "Sound off; turn sound on" : "Sound on; turn sound off"}
+                >
+                  <SoundIcon on={!muted} />
+                  <span>{muted ? "Sound off" : "Sound on"}</span>
+                </button>
+              </div>
             </div>
           </div>
           <p className="hero-caption">
