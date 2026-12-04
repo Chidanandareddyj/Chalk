@@ -1,4 +1,4 @@
-export type Surface = "progress" | "done" | "error" | "more" | "ask" | "settings" | "hint";
+export type Surface = "progress" | "done" | "error" | "more" | "ask" | "settings" | "hint" | "welcome";
 
 export type ProgressPayload = {
   jobId: string;
@@ -32,6 +32,16 @@ export type ErrorPayload = {
 
 export type HintPayload = {
   paused: boolean;
+  welcome?: boolean;
+};
+
+export type SettingsPayload = {
+  corner: "top_left" | "top_right" | "bottom_left" | "bottom_right";
+  start_with_windows: boolean;
+  first_run_done: boolean;
+  auto_hide_idle: boolean;
+  hide_puck: boolean;
+  toggle_shortcut: string;
 };
 
 export type UiShowPayload = {

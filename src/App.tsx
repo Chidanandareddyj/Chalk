@@ -154,6 +154,7 @@ const DEMO_PAYLOADS: Record<string, { surface: Surface; payload: unknown }> = {
   },
   hint: { surface: "hint", payload: { paused: false } satisfies HintPayload },
   paused: { surface: "hint", payload: { paused: true } satisfies HintPayload },
+  welcome: { surface: "welcome", payload: { paused: false, welcome: true } satisfies HintPayload },
   settings: { surface: "settings", payload: {} },
   error: {
     surface: "error",
@@ -287,7 +288,9 @@ export default function App() {
         />
       )}
       {card?.surface === "settings" && <SettingsPanel />}
-      {card?.surface === "hint" && <HintCard hint={card.payload as HintPayload} />}
+      {(card?.surface === "hint" || card?.surface === "welcome") && (
+        <HintCard hint={card.payload as HintPayload} />
+      )}
     </div>
   );
 }
