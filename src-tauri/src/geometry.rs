@@ -11,6 +11,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
 
 use crate::dpi::dip_to_px;
+use crate::ux_timing::{CATCH_ZONE_PX, TILE_ENTRY_DISTANCE_PX};
 
 /// Screen corner that hosts the puck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -220,6 +221,80 @@ pub fn wheel_window_rect(wheel_center: POINT, puck: RECT, dpi: u32) -> RECT {
         right: (wheel_center.x + side).max(puck.right + puck_pad),
         bottom: (wheel_center.y + bottom).max(puck.bottom + puck_pad),
     }
+}
+
+/// Invisible drag catch zone around the puck, in physical pixels.
+///
+/// A square of half-side `CATCH_ZONE_PX` DIPs centred on the puck centre,
+/// clipped to the work area. The window is only shown while a drag is in
+/// progress, so it never blocks clicks at idle (Fix 2).
+pub fn catch_rect(corner: Corner, work: RECT, dpi: u32) -> RECT {
+    let puck = puck_rect(corner, work, dpi);
+    let centre = puck_center_px(puck);
+    let half = dip_to_px(CATCH_ZONE_PX, dpi);
+    RECT {
+        left: (centre.x - half).max(work.left),
+        top: (centre.y - half).max(work.top),
+        right: (centre.x + half).min(work.right),
+        bottom: (centre.y + half).min(work.bottom),
+    }
+}
+
+/// Radius of the ring a tile centre sits on, used to aim the wheel at the
+/// drag entry point (Fix 3). Midpoint of the hub edge and resting outer edge.
+const WHEEL_TILE_MID_DIP: f32 = (WHEEL_R0_DIP + WHEEL_R1_DIP) / 2.0;
+
+/// Chooses `start_deg` so the wheel faces the drag entry point.
+///
+/// `entry_dx_dip`/`entry_dy_dip` are the entry point's offset from the wheel
+/// centre in DIPs (screen space, y down). The returned start angle rotates the
+/// whole wheel so that a tile centre lands on the ring point closest to the
+/// entry point while staying `TILE_ENTRY_DISTANCE_PX` DIPs from it — i.e. the
+/// nearest tile sits roughly 60-80 DIPs from where the drag came in. Tile
+/// order is preserved and the rotation stays within half a sweep of
+/// `base_start_deg`, so the mockup layout is kept whenever geometry allows.
+pub fn aimed_wheel_start_deg(
+    n: usize,
+    entry_dx_dip: f32,
+    entry_dy_dip: f32,
+    base_start_deg: f32,
+) -> f32 {
+    if n == 0 {
+        return base_start_deg;
+    }
+    let d = entry_dx_dip.hypot(entry_dy_dip);
+    if d < 1.0 {
+        return base_start_deg;
+    }
+
+    let r = WHEEL_TILE_MID_DIP;
+    let target = TILE_ENTRY_DISTANCE_PX;
+    // Point T on the ring with |T - E| = target:
+    //   d² + r² - 2dr·cos(θT - θE) = target²
+    let cos_delta = ((d * d + r * r - target * target) / (2.0 * d * r)).clamp(-1.0, 1.0);
+    let delta = cos_delta.acos().to_degrees();
+    let theta_e = entry_dy_dip.atan2(entry_dx_dip).to_degrees();
+    let sweep = 360.0 / n as f32;
+
+    // Both mirror solutions give the same entry distance; keep whichever
+    // rotates the wheel least from the catalog default.
+    let mut best_start = base_start_deg;
+    let mut best_turn = f32::INFINITY;
+    for sign in [1.0f32, -1.0] {
+        let theta_star = theta_e + sign * delta;
+        // Pick the tile index nearest the default layout, then solve for the
+        // start angle that puts that tile on theta_star.
+        let index = ((theta_star - base_start_deg) / sweep)
+            .round()
+            .rem_euclid(n as f32) as usize;
+        let start = theta_star - index as f32 * sweep;
+        let turn = (start - base_start_deg + 540.0).rem_euclid(360.0) - 180.0;
+        if turn.abs() < best_turn {
+            best_turn = turn.abs();
+            best_start = start;
+        }
+    }
+    best_start
 }
 
 /// Bounding rect for the click-through drag thumbnail window positioned down-left of `cursor`.
@@ -586,5 +661,60 @@ mod tests {
         assert!(r.top > 540);
         assert_eq!(r.right - r.left, 142);
         assert_eq!(r.bottom - r.top, 134);
+    }
+
+    #[test]
+    fn catch_rect_is_centered_on_puck_and_clipped_to_work() {
+        let r = catch_rect(Corner::BottomRight, WORK_96, 96);
+        let puck = puck_rect(Corner::BottomRight, WORK_96, 96);
+        let centre = puck_center_px(puck);
+        assert_eq!(centre, POINT { x: 1863, y: 991 });
+        // Half-side is 220 DIP = 220 px at 96 DPI, clipped at the work edges.
+        assert_eq!(r.left, 1863 - 220);
+        assert_eq!(r.top, 991 - 220);
+        assert_eq!(r.right, WORK_96.right);
+        assert_eq!(r.bottom, WORK_96.bottom);
+        // Scales with DPI (the puck — and so the centre — moves with it).
+        let r144 = catch_rect(Corner::BottomRight, WORK_96, 144);
+        let centre144 = puck_center_px(puck_rect(Corner::BottomRight, WORK_96, 144));
+        assert_eq!(r144.left, centre144.x - dip_to_px(CATCH_ZONE_PX, 144));
+    }
+
+    /// Distance from entry point E to the nearest tile centre under `start`.
+    fn nearest_tile_distance(n: usize, start: f32, ex: f32, ey: f32) -> f32 {
+        let sweep = 360.0 / n as f32;
+        (0..n)
+            .map(|i| {
+                let a = (start + i as f32 * sweep).to_radians();
+                let tx = WHEEL_TILE_MID_DIP * a.cos();
+                let ty = WHEEL_TILE_MID_DIP * a.sin();
+                (tx - ex).hypot(ty - ey)
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    #[test]
+    fn aimed_start_places_nearest_tile_about_70_dip_from_entry() {
+        // Entry from screen centre toward a bottom-right corner puck: the
+        // catch-zone edge is roughly 205 DIPs from the wheel centre.
+        for (ex, ey) in [(-205.0, 0.0), (0.0, -205.0), (-150.0, -150.0), (205.0, 0.0)] {
+            let start = aimed_wheel_start_deg(8, ex, ey, -90.0);
+            let dist = nearest_tile_distance(8, start, ex, ey);
+            assert!(
+                (55.0..=85.0).contains(&dist),
+                "entry ({ex},{ey}) nearest tile {dist} DIP away, start {start}"
+            );
+        }
+    }
+
+    #[test]
+    fn aimed_start_keeps_tile_order_and_bounds_rotation() {
+        let start = aimed_wheel_start_deg(8, -205.0, 10.0, -90.0);
+        // Rotation stays within half a sweep (22.5°) of the catalog default.
+        let turn = (start + 90.0 + 540.0).rem_euclid(360.0) - 180.0;
+        assert!(turn.abs() <= 22.6, "turn {turn}");
+        // Degenerate entries fall back to the catalog angle.
+        assert_eq!(aimed_wheel_start_deg(8, 0.0, 0.0, -90.0), -90.0);
+        assert_eq!(aimed_wheel_start_deg(0, -205.0, 10.0, -90.0), -90.0);
     }
 }
