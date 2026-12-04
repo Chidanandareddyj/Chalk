@@ -99,22 +99,37 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<Settings, String> {
 }
 
 #[tauri::command]
-pub fn set_settings(settings: Settings, state: State<'_, AppState>) -> Result<Settings, String> {
-    apply_settings(&state, settings)
+pub fn set_settings(
+    settings: Settings,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Settings, String> {
+    apply_settings(&app, state.inner(), settings)
 }
 
 #[tauri::command]
-pub fn pick_corner(corner: Corner, state: State<'_, AppState>) -> Result<Settings, String> {
+pub fn pick_corner(
+    corner: Corner,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Settings, String> {
     let mut settings = state
         .settings
         .lock()
         .map(|settings| settings.clone())
         .map_err(|_| "Settings are unavailable.".to_string())?;
     settings.corner = corner;
-    apply_settings(&state, settings)
+    apply_settings(&app, state.inner(), settings)
 }
 
-fn apply_settings(state: &AppState, settings: Settings) -> Result<Settings, String> {
+fn apply_settings(
+    app: &AppHandle,
+    state: &AppState,
+    settings: Settings,
+) -> Result<Settings, String> {
+    if !crate::shortcuts::valid(&settings.toggle_shortcut) {
+        return Err("That shortcut isn't recognised.".to_string());
+    }
     let previous = state
         .settings
         .lock()
@@ -136,14 +151,23 @@ fn apply_settings(state: &AppState, settings: Settings) -> Result<Settings, Stri
         .lock()
         .map_err(|_| "Settings are unavailable.".to_string())? = settings.clone();
     state.jobs.set_corner(settings.corner);
-    let overlay = state
-        .overlay
-        .lock()
-        .map_err(|_| "The puck is unavailable.".to_string())?;
-    if let Some(overlay) = overlay.as_ref() {
-        overlay.set_corner(settings.corner);
+    {
+        let overlay = state
+            .overlay
+            .lock()
+            .map_err(|_| "The puck is unavailable.".to_string())?;
+        if let Some(overlay) = overlay.as_ref() {
+            overlay.set_corner(settings.corner);
+        }
     }
+    crate::tray::apply_puck_visibility(app, state);
+    crate::shortcuts::sync(app, state);
     Ok(settings)
+}
+
+#[tauri::command]
+pub fn get_shortcut_status(state: State<'_, AppState>) -> Option<String> {
+    crate::shortcuts::status(state.inner())
 }
 
 #[tauri::command]

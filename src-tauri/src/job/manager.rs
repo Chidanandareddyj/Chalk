@@ -32,6 +32,8 @@ pub enum Surface {
     Settings,
     /// Small idle card from a tray or puck click: "Drop a file on the puck".
     Hint,
+    /// First-run / "Show me how" card next to the puck.
+    Welcome,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -328,16 +330,39 @@ impl JobManager {
         crate::card_window::focus_card(&self.app);
     }
 
-    /// Hide the card only when it is the hint card (used by Pause / Resume so
-    /// the card does not say the wrong thing).
+    /// Show the welcome card. It may replace idle/settings cards, but never a
+    /// card that belongs to a job or an open question/More panel.
+    pub fn open_welcome(&self, paused: bool) {
+        let current = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|s| s.current_card.as_ref().map(|c| c.surface));
+        if welcome_decision(current) == HintDecision::Ignore {
+            return;
+        }
+        show(
+            &self.app,
+            &self.state,
+            UiShowPayload {
+                surface: Surface::Welcome,
+                payload: serde_json::json!({ "paused": paused, "welcome": true }),
+            },
+        );
+        crate::card_window::show_card(&self.app, self.current_corner(), WELCOME_W, WELCOME_H);
+        crate::card_window::focus_card(&self.app);
+    }
+
+    /// Hide the card only when it is a transient hint/welcome card (used by
+    /// Pause / Resume so the card does not say the wrong thing).
     pub fn close_hint(&self) {
-        let is_hint = self
+        let is_transient = self
             .state
             .lock()
             .ok()
             .and_then(|s| s.current_card.as_ref().map(|c| c.surface))
-            == Some(Surface::Hint);
-        if is_hint {
+            .is_some_and(|surface| matches!(surface, Surface::Hint | Surface::Welcome));
+        if is_transient {
             self.dismiss(&self.app);
         }
     }
@@ -589,6 +614,30 @@ impl JobManager {
             .and_then(|s| s.by_primary_output.get(primary).cloned())
             .unwrap_or_else(|| vec![PathBuf::from(primary)])
     }
+
+    /// True while a conversion job is running (used by Quit confirmation).
+    pub fn has_running_job(&self) -> bool {
+        self.state
+            .lock()
+            .map(|s| s.active.is_some())
+            .unwrap_or(false)
+    }
+
+    /// Kill any running FFmpeg sidecar before process exit. Image jobs stop
+    /// with the process; this only needs to cover out-of-process children.
+    pub fn terminate_active_sidecars(&self) {
+        let handle = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|s| s.active.as_ref().map(|active| active.handle.clone()));
+        if let Some(handle) = handle
+            && let Ok(guard) = handle.lock()
+            && let Some(job) = guard.as_ref()
+        {
+            job.terminate();
+        }
+    }
 }
 
 /// Synchronous batch runner for integration tests: `output_plan` +
@@ -670,8 +719,18 @@ enum HintDecision {
 /// What a tray or puck click does given the card that is up right now.
 fn hint_decision(current: Option<Surface>) -> HintDecision {
     match current {
-        None | Some(Surface::Hint) => HintDecision::Show,
+        None | Some(Surface::Hint) | Some(Surface::Welcome) => HintDecision::Show,
         Some(Surface::Settings) => HintDecision::FocusExisting,
+        Some(_) => HintDecision::Ignore,
+    }
+}
+
+/// Welcome may replace an idle/settings card, but not job-owned surfaces.
+fn welcome_decision(current: Option<Surface>) -> HintDecision {
+    match current {
+        None | Some(Surface::Hint) | Some(Surface::Welcome) | Some(Surface::Settings) => {
+            HintDecision::Show
+        }
         Some(_) => HintDecision::Ignore,
     }
 }
@@ -693,6 +752,8 @@ const ASK_H: f32 = 250.0;
 const MORE_W: f32 = 440.0;
 const HINT_W: f32 = 300.0;
 const HINT_H: f32 = 124.0;
+const WELCOME_W: f32 = 320.0;
+const WELCOME_H: f32 = 168.0;
 const SETTINGS_W: f32 = 560.0;
 const SETTINGS_H: f32 = 480.0;
 
@@ -1508,6 +1569,7 @@ mod tests {
     fn hint_only_replaces_nothing_or_itself() {
         assert_eq!(hint_decision(None), HintDecision::Show);
         assert_eq!(hint_decision(Some(Surface::Hint)), HintDecision::Show);
+        assert_eq!(hint_decision(Some(Surface::Welcome)), HintDecision::Show);
         assert_eq!(
             hint_decision(Some(Surface::Settings)),
             HintDecision::FocusExisting
@@ -1520,6 +1582,31 @@ mod tests {
             Surface::Ask,
         ] {
             assert_eq!(hint_decision(Some(busy)), HintDecision::Ignore, "{busy:?}");
+        }
+    }
+
+    #[test]
+    fn welcome_replaces_idle_cards_but_not_job_cards() {
+        for idle in [
+            None,
+            Some(Surface::Hint),
+            Some(Surface::Welcome),
+            Some(Surface::Settings),
+        ] {
+            assert_eq!(welcome_decision(idle), HintDecision::Show, "{idle:?}");
+        }
+        for busy in [
+            Surface::Progress,
+            Surface::Done,
+            Surface::Error,
+            Surface::More,
+            Surface::Ask,
+        ] {
+            assert_eq!(
+                welcome_decision(Some(busy)),
+                HintDecision::Ignore,
+                "{busy:?}"
+            );
         }
     }
 
