@@ -88,3 +88,19 @@ Windows test checklist (not run on a real desktop yet):
 - [ ] Quit from the tray while paused works. Restart: puck is visible (Pause is not remembered).
 - [ ] Puck click at 150% DPI and in each of the four corners lands on the puck.
 
+
+## UX launch/drop/hide fixes (branch `ux-launch-drop-hide`, PR into `main`)
+
+What changed:
+- **Fix 1**: NSIS finish page shows a ticked "Launch Chalk" checkbox (`src-tauri/windows/installer-hooks.nsh`, `NSIS_HOOK_PREFINISHPAGE`; silent `/S` installs skip it). First run (`settings.first_run_done`) opens a welcome card (Got it / Settings, 12 s), plays a 600 ms puck pulse and sends one Windows toast; "Show me how" in the tray replays it. Later launches show only the puck; a second launch still shows the hint card.
+- **Fix 2**: an invisible ~220-DIP catch zone arms via a raw-input sink once a drag inside it passes the system drag threshold; `DragEnter` there opens the wheel immediately with the right tiles. The wheel rotates toward the drag entry (`aimed_wheel_start_deg`), tiles are picked by closest angle with 8° hysteresis (`select_tile`), and open/collapse fan-out animations run on a wheel-HWND timer that exists only while animating.
+- **Fix 3**: puck auto-hides after 8 s idle (`auto_hide_idle`, default on) and wakes on mouse input; Hide puck persists (`hide_puck`) and blocks drops; puck right-click shows a native menu (Hide puck / Pause / Settings / Quit Chalk); Ctrl+Alt+C toggles the puck (editable in Settings, conflicts shown via `get_shortcut_status`); Quit confirms only while a conversion runs and kills FFmpeg sidecars first.
+
+Simplifications vs the brief: auto-hide wakes on any mouse activity and hides the whole puck (no 6 px sliver); wheel animation uses a 16 ms timer rather than a vsync'd present; the welcome puck cue is a single Live pulse, not a slide-in + double pulse.
+
+Windows test checklist (not run on a real desktop yet):
+- [ ] Fresh install with "Launch Chalk" ticked: slide/pulse cue, welcome card, one toast. Second start: puck only. `/S` install: no launch.
+- [ ] Drag a file from Explorer toward the corner at 100/150/200% DPI, all four corners, two monitors: wheel opens before the cursor reaches the puck; one short move highlights a tile; drop starts the job. DragLeave/Esc collapses cleanly.
+- [ ] Idle 8 s: puck hides; any mouse move or a file drag brings it back. Settings toggles for auto-hide and Hide puck persist across restart.
+- [ ] Right-click the puck: menu at cursor with Hide puck / Pause / Settings / Quit Chalk. Ctrl+Alt+C toggles; a conflicting shortcut shows the error in Settings.
+- [ ] Quit with a running conversion asks "Quit anyway?"; without one it exits and kills sidecars.
