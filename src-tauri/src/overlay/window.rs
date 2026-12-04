@@ -182,13 +182,16 @@ fn unregister_mouse_sink(hwnd: HWND) {
 /// button-transition flags and movement deltas for mouse input.
 fn raw_mouse(lparam: LPARAM) -> Option<RawMouse> {
     // RAWINPUT = header (24 bytes on x64) + union; mouse is the first member.
-    let mut buf = [0u8; 128];
-    let mut size = buf.len() as u32;
+    // The buffer must be 8-byte aligned: RawInputHeader/RawMouse contain
+    // pointers and usize, and a u8 array only guarantees align 1.
+    let mut buf = [0u64; 16];
+    let mut size = std::mem::size_of_val(&buf) as u32;
+    let base = buf.as_mut_ptr().cast::<u8>();
     let got = unsafe {
         GetRawInputData(
             lparam.0 as *mut c_void,
             RID_INPUT,
-            buf.as_mut_ptr().cast::<c_void>(),
+            base.cast::<c_void>(),
             &mut size,
             std::mem::size_of::<RawInputHeader>() as u32,
         )
@@ -196,11 +199,11 @@ fn raw_mouse(lparam: LPARAM) -> Option<RawMouse> {
     if got == u32::MAX || got < std::mem::size_of::<RawInputHeader>() as u32 {
         return None;
     }
-    let header = unsafe { &*(buf.as_ptr() as *const RawInputHeader) };
+    let header = unsafe { &*(base as *const RawInputHeader) };
     if header.r#type != RAWINPUT_MOUSE {
         return None;
     }
-    let mouse_ptr = unsafe { buf.as_ptr().add(std::mem::size_of::<RawInputHeader>()) };
+    let mouse_ptr = unsafe { base.add(std::mem::size_of::<RawInputHeader>()) };
     Some(unsafe { *(mouse_ptr as *const RawMouse) })
 }
 
