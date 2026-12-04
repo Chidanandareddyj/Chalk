@@ -80,6 +80,7 @@ pub fn tile_center_deg(n: usize, start_deg: f32, i: usize) -> f32 {
 /// `prev` is the previously selected index. Hysteresis keeps `prev` until a
 /// neighbour beats it by more than `hysteresis_deg`, so the highlight does not
 /// flicker on the boundary between two tiles.
+#[allow(clippy::too_many_arguments)]
 pub fn select_tile(
     dx: f32,
     dy: f32,

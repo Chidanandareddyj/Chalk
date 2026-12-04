@@ -12,6 +12,24 @@ use tauri_plugin_notification::NotificationExt;
 
 use crate::app::AppState;
 
+/// Pure gate helper: if `settings.first_run_done` is false, marks it true,
+/// runs `trigger`, saves via `persist`, and returns `true`.
+pub(crate) fn run_first_time_with(
+    settings: &mut crate::settings::Settings,
+    trigger: impl FnOnce(),
+    persist: impl FnOnce(&crate::settings::Settings) -> Result<(), String>,
+) -> bool {
+    if settings.first_run_done {
+        return false;
+    }
+    trigger();
+    settings.first_run_done = true;
+    if let Err(error) = persist(settings) {
+        eprintln!("chalk: couldn't save first-run flag: {error}");
+    }
+    true
+}
+
 /// Run the welcome sequence on first launch, then record that it has run.
 /// Safe to call from the UI thread during setup.
 pub fn maybe_run_welcome(app: &AppHandle, state: &AppState) {
@@ -24,13 +42,12 @@ pub fn maybe_run_welcome(app: &AppHandle, state: &AppState) {
         return;
     }
 
-    run_welcome(app, state);
-
+    let mut did_run = false;
     if let Ok(mut settings) = state.settings.lock() {
-        settings.first_run_done = true;
-        if let Err(error) = crate::settings::save(&settings) {
-            eprintln!("chalk: couldn't save first-run flag: {error}");
-        }
+        did_run = run_first_time_with(&mut settings, || {}, crate::settings::save);
+    }
+    if did_run {
+        run_welcome(app, state);
     }
 }
 
@@ -46,8 +63,7 @@ fn run_welcome(app: &AppHandle, state: &AppState) {
     if let Ok(overlay) = state.overlay.lock()
         && let Some(overlay) = overlay.as_ref()
     {
-        // Slide-in/pulse cue on the puck; the welcome card is the card layer's
-        // job (opened above). Honors Pause/Hide via the overlay's own state.
+        // Slide-in + double yellow-ring pulse cue on the puck.
         overlay.play_welcome();
     }
 
@@ -59,5 +75,46 @@ fn run_welcome(app: &AppHandle, state: &AppState) {
         .show();
     if let Err(error) = result {
         eprintln!("chalk: welcome toast failed: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_first_time_with;
+    use crate::settings::Settings;
+
+    #[test]
+    fn first_run_runs_welcome_once_and_flips_flag() {
+        let mut settings = Settings::default();
+        assert!(!settings.first_run_done);
+
+        let mut runs = 0usize;
+        let mut saves = 0usize;
+        let first = run_first_time_with(
+            &mut settings,
+            || runs += 1,
+            |saved| {
+                assert!(saved.first_run_done);
+                saves += 1;
+                Ok(())
+            },
+        );
+        assert!(first);
+        assert_eq!(runs, 1);
+        assert_eq!(saves, 1);
+        assert!(settings.first_run_done);
+
+        // Second start skips welcome and does not re-save.
+        let second = run_first_time_with(
+            &mut settings,
+            || runs += 1,
+            |_| {
+                saves += 1;
+                Ok(())
+            },
+        );
+        assert!(!second);
+        assert_eq!(runs, 1);
+        assert_eq!(saves, 1);
     }
 }

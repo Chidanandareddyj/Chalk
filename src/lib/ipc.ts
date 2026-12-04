@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ActionId, JobParams, ProgressPayload, UiShowPayload } from "../window";
+import type { ActionId, JobParams, ProgressPayload, SettingsPayload, UiShowPayload } from "../window";
 
 export function onUiShow(cb: (payload: UiShowPayload) => void) {
   return listen<UiShowPayload>("ui://show", (event) => cb(event.payload));
@@ -12,6 +12,10 @@ export function onUiProgress(cb: (payload: ProgressPayload) => void) {
 
 export function onUiHide(cb: () => void) {
   return listen("ui://hide", () => cb());
+}
+
+export function onUiSettings(cb: (payload: SettingsPayload) => void) {
+  return listen<SettingsPayload>("ui://settings", (event) => cb(event.payload));
 }
 
 export function getCurrentCard() {

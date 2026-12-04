@@ -623,19 +623,20 @@ impl JobManager {
             .unwrap_or(false)
     }
 
-    /// Kill any running FFmpeg sidecar before process exit. Image jobs stop
-    /// with the process; this only needs to cover out-of-process children.
+    /// Cancel any active job and kill any running FFmpeg sidecar before process exit.
     pub fn terminate_active_sidecars(&self) {
-        let handle = self
-            .state
-            .lock()
-            .ok()
-            .and_then(|s| s.active.as_ref().map(|active| active.handle.clone()));
-        if let Some(handle) = handle
-            && let Ok(guard) = handle.lock()
-            && let Some(job) = guard.as_ref()
-        {
-            job.terminate();
+        let active = self.state.lock().ok().and_then(|s| {
+            s.active
+                .as_ref()
+                .map(|active| (active.cancel.clone(), active.handle.clone()))
+        });
+        if let Some((cancel, handle)) = active {
+            let _ = cancel.cancel();
+            if let Ok(guard) = handle.lock()
+                && let Some(job) = guard.as_ref()
+            {
+                job.terminate();
+            }
         }
     }
 }

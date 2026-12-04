@@ -44,7 +44,7 @@ use crate::geometry::{
     PUCK_SIZE_DIP, WHEEL_GAP_DEG, WHEEL_R0_DIP, WHEEL_R1_ACTIVE_DIP, WHEEL_R1_DIP,
 };
 use crate::overlay::fonts::PrivateFonts;
-use crate::ux_timing::{WHEEL_COLLAPSE_MS, WHEEL_OPEN_MS};
+use crate::ux_timing::{TILE_STAGGER_MS, WHEEL_COLLAPSE_MS, WHEEL_DROP_PULSE_MS, WHEEL_OPEN_MS};
 
 /// Visual state of the corner puck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +52,8 @@ pub enum PuckState {
     Idle,
     Live,
     Error,
+    /// Tucked into the screen edge so the 6 px sliver highlights yellow.
+    Sliver,
 }
 
 const SLATE: D2D1_COLOR_F = rgb(0x1A, 0x24, 0x21, 1.0);
@@ -206,10 +208,10 @@ pub struct WheelPaint<'a> {
     pub anim_ms: Option<f32>,
     /// True while the wheel is collapsing after a drop or cancel.
     pub closing: bool,
+    /// Tile index to pulse on Drop before collapsing; `None` on cancel/hover.
+    pub drop_pulse: Option<usize>,
 }
 
-/// Per-tile fan-out stagger on open (Fix 5).
-const TILE_STAGGER_MS: f32 = 20.0;
 /// Hub/caption fade-in window on open, in ms.
 const CHROME_FADE_MS: f32 = 120.0;
 
@@ -222,19 +224,44 @@ fn faded(color: D2D1_COLOR_F, factor: f32) -> D2D1_COLOR_F {
 }
 
 /// Open-animation progress for tile `i`: 0..=1 with a smoothstep ease.
+/// Keeps a smooth per-tile fan-out (~64 ms) while ensuring all `n` tiles reach
+/// 1.0 inside `WHEEL_OPEN_MS` (160 ms).
 fn tile_open_progress(anim_ms: f32, i: usize, n: usize) -> f32 {
-    let slot = (WHEEL_OPEN_MS as f32 / n.max(1) as f32).max(1.0);
-    let raw = ((anim_ms - i as f32 * TILE_STAGGER_MS) / slot).clamp(0.0, 1.0);
+    let total = WHEEL_OPEN_MS as f32;
+    let tile_dur = (total * 0.42).max(1.0);
+    let max_stagger = if n > 1 {
+        ((total - tile_dur) / (n - 1) as f32).clamp(1.0, TILE_STAGGER_MS)
+    } else {
+        0.0
+    };
+    let raw = ((anim_ms - i as f32 * max_stagger) / tile_dur).clamp(0.0, 1.0);
     raw * raw * (3.0 - 2.0 * raw)
 }
 
 /// `(scale, alpha)` for one tile this frame. Open fans tiles out from 0.85
-/// scale / 0 opacity; close collapses them back over `WHEEL_COLLAPSE_MS`.
-fn tile_anim(anim_ms: Option<f32>, closing: bool, i: usize, n: usize) -> (f32, f32) {
+/// scale / 0 opacity; close pulses `drop_pulse` briefly then collapses over
+/// `WHEEL_COLLAPSE_MS`.
+fn tile_anim(
+    anim_ms: Option<f32>,
+    closing: bool,
+    drop_pulse: Option<usize>,
+    i: usize,
+    n: usize,
+) -> (f32, f32) {
     match anim_ms {
         None => (1.0, 1.0),
         Some(t) if closing => {
-            let p = 1.0 - (t / WHEEL_COLLAPSE_MS as f32).clamp(0.0, 1.0);
+            if drop_pulse == Some(i) && t < WHEEL_DROP_PULSE_MS {
+                let pulse = (t / WHEEL_DROP_PULSE_MS * std::f32::consts::PI).sin();
+                return (1.0 + 0.06 * pulse, 1.0);
+            }
+            let collapse_start = if drop_pulse.is_some() {
+                WHEEL_DROP_PULSE_MS * 0.45
+            } else {
+                0.0
+            };
+            let span = (WHEEL_COLLAPSE_MS as f32 - collapse_start).max(1.0);
+            let p = 1.0 - ((t - collapse_start) / span).clamp(0.0, 1.0);
             (0.85 + 0.15 * p, p)
         }
         Some(t) => {
@@ -385,8 +412,8 @@ impl D2DPainter {
         dpi: u32,
         color: D2D1_COLOR_F,
     ) -> windows::core::Result<()> {
-        let w_dip = px_to_dip(win_rect.right - win_rect.left, dpi) as f32;
-        let h_dip = px_to_dip(win_rect.bottom - win_rect.top, dpi) as f32;
+        let w_dip = px_to_dip(win_rect.right - win_rect.left, dpi);
+        let h_dip = px_to_dip(win_rect.bottom - win_rect.top, dpi);
         self.render_layered(hwnd, win_rect, dpi, |rt| {
             unsafe {
                 let brush = rt.CreateSolidColorBrush(&color, None)?;
@@ -584,7 +611,7 @@ pub fn paint_puck(
             &shadow_brush,
         );
 
-        // 2. Optional live/error ring outside the puck circle.
+        // 2. Optional live/error/sliver ring outside the puck circle.
         match state {
             PuckState::Idle => {}
             PuckState::Live => {
@@ -597,6 +624,19 @@ pub fn paint_puck(
                     },
                     &ring_brush,
                     3.0,
+                    None,
+                );
+            }
+            PuckState::Sliver => {
+                let ring_brush = rt.CreateSolidColorBrush(&YELLOW, None)?;
+                rt.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: pt2!(cx, cy),
+                        radiusX: radius + 0.5,
+                        radiusY: radius + 0.5,
+                    },
+                    &ring_brush,
+                    2.5,
                     None,
                 );
             }
@@ -777,7 +817,7 @@ fn paint_wheel(
                 center_deg + half,
             )?;
 
-            let (scale, alpha) = tile_anim(wheel.anim_ms, wheel.closing, i, n);
+            let (scale, alpha) = tile_anim(wheel.anim_ms, wheel.closing, wheel.drop_pulse, i, n);
             // Scale each tile about its own radial midpoint while it fans out.
             if (scale - 1.0).abs() > 0.001 {
                 let (tx, ty) = polar(cx, cy, (WHEEL_R0_DIP + WHEEL_R1_DIP) / 2.0, center_deg);

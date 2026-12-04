@@ -7,44 +7,50 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_PROPERTIES, ID2D1Bitmap};
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IDropTarget, OleInitialize, RegisterDragDrop, RevokeDragDrop};
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
     GWLP_USERDATA, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW,
     KillTimer, LoadCursorW, MA_NOACTIVATE, PostMessageW, RegisterClassExW, SM_CXDRAG, SM_CYDRAG,
-    SPI_GETCLIENTAREAANIMATION, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_INPUT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_NCCREATE, WM_NCDESTROY, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SPI_GETCLIENTAREAANIMATION, SPI_SETCLIENTAREAANIMATION, SPI_SETWORKAREA, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, WM_APP, WM_CLOSE,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_INPUT, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::catalog::{self, ActionId, Tile};
 use crate::dpi::{dip_to_px, primary_monitor_dpi, px_to_dip, window_dpi};
 use crate::geometry::{
-    Corner, WHEEL_R0_DIP, WHEEL_R1_DIP, aimed_wheel_start_deg, catch_rect, primary_work_area,
-    puck_rect, puck_window_rect, thumb_window_rect, wheel_center_px, wheel_window_rect,
+    Corner, WHEEL_R0_DIP, WHEEL_R1_DIP, aimed_wheel_start_deg, catch_rect, offset_rect_x,
+    primary_work_area, puck_entry_offset_px, puck_rect, puck_sliver_offset_px, puck_window_rect,
+    thumb_window_rect, wheel_center_px, wheel_window_rect,
 };
 use crate::overlay::drop_target::DropTarget;
 use crate::overlay::fonts::{PrivateFonts, load_private_fonts};
 use crate::overlay::hit::select_tile;
+use crate::overlay::motion::PuckMotion;
 use crate::overlay::paint::{D2DPainter, PuckState, WheelPaint, WheelText};
 use crate::overlay::thumb::{ThumbPixels, decode_thumbnail_pixels};
-use crate::ux_timing::{AUTO_HIDE_IDLE_MS, TILE_HYSTERESIS_DEG, WHEEL_COLLAPSE_MS, WHEEL_OPEN_MS};
+use crate::ux_timing::{TILE_HYSTERESIS_DEG, WHEEL_COLLAPSE_MS, WHEEL_OPEN_MS};
 
 const PUCK_CLASS_NAME: PCWSTR = w!("ChalkPuckWindow");
 const OVERLAY_CLASS_NAME: PCWSTR = w!("ChalkOverlayWindow");
@@ -63,19 +69,23 @@ const WM_CHALK_CATCH_DISARM: u32 = WM_APP + 7;
 const WM_CHALK_SET_AUTO_HIDE: u32 = WM_APP + 8;
 /// `wparam` = hidden/shown by the user (Fix 3 app hook).
 const WM_CHALK_SET_USER_HIDDEN: u32 = WM_APP + 9;
-/// App hook: play the welcome sequence (routes to the puck-click handler for
-/// now; the card layer decides what to show).
+/// App hook: play the welcome slide-in + double yellow-ring pulse.
 const WM_CHALK_PLAY_WELCOME: u32 = WM_APP + 10;
+/// Deferred OLE `DragLeave`: queued so moving between `catch_hwnd`,
+/// `wheel_hwnd`, and `puck_hwnd` does not destroy the active wheel session.
+const WM_CHALK_DRAG_LEAVE: u32 = WM_APP + 11;
+/// Frame tick posted by the `DwmFlush` vsync ticker while the wheel animates.
+const WM_CHALK_ANIM_TICK: u32 = WM_APP + 12;
+/// Frame tick posted by the `DwmFlush` vsync ticker while the puck slides/pulses.
+const WM_CHALK_PUCK_ANIM_TICK: u32 = WM_APP + 13;
+/// Syncs whether the wheel/catch layers accept OLE drops (`visible && !user_hidden`).
+const WM_CHALK_SET_ACCEPTS_DROPS: u32 = WM_APP + 14;
 
-/// Timer ids. The wheel animation timer only runs while a wheel animates;
-/// the puck auto-hide timer runs at 1 Hz only while auto-hide is enabled.
-const WHEEL_ANIM_TIMER: usize = 1;
+/// Timer ids. Only the 1 Hz idle countdown uses `SetTimer` (when auto-hide is enabled);
+/// visual animations are paced at display refresh via `DwmFlush`.
 const PUCK_AUTOHIDE_TIMER: usize = 2;
-const WELCOME_TIMER: usize = 3;
-const WHEEL_ANIM_FRAME_MS: u32 = 16;
 const PUCK_AUTOHIDE_FRAME_MS: u32 = 1000;
-/// How long the welcome pulse keeps the puck in `Live`.
-const WELCOME_PULSE_MS: u32 = 600;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 // ---------------------------------------------------------------------------
 // Raw input (mouse) via user32, declared by hand: the `windows` crate feature
@@ -194,20 +204,74 @@ fn raw_mouse(lparam: LPARAM) -> Option<RawMouse> {
     Some(unsafe { *(mouse_ptr as *const RawMouse) })
 }
 
-/// Monotonic milliseconds since first use, for the auto-hide idle check.
-static ACTIVITY_EPOCH: OnceLock<Instant> = OnceLock::new();
-static LAST_ACTIVITY_MS: AtomicU64 = AtomicU64::new(0);
 /// True while a wheel session is open; auto-hide must not fire mid-drag.
 static DRAG_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-fn note_activity() {
-    let epoch = ACTIVITY_EPOCH.get_or_init(Instant::now);
-    LAST_ACTIVITY_MS.store(epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
+/// Query the Windows "Show animations" user setting (`SPI_GETCLIENTAREAANIMATION`).
+fn query_windows_animations() -> bool {
+    let mut flag = 0i32;
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(std::ptr::from_mut(&mut flag).cast()),
+            Default::default(),
+        );
+    }
+    flag != 0
 }
 
-fn idle_ms() -> u64 {
-    let epoch = ACTIVITY_EPOCH.get_or_init(Instant::now);
-    epoch.elapsed().as_millis() as u64 - LAST_ACTIVITY_MS.load(Ordering::Relaxed)
+/// Paces animations at the display's refresh rate via `DwmFlush()` on a
+/// transient worker thread that only runs while an animation is in flight.
+#[derive(Default)]
+struct VsyncTicker {
+    active: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl VsyncTicker {
+    fn start(&mut self, hwnd: HWND, msg: u32) {
+        if self.active.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(handle) = self.handle.take()
+            && handle.is_finished()
+        {
+            let _ = handle.join();
+        }
+        let active = Arc::new(AtomicBool::new(true));
+        self.active = Arc::clone(&active);
+        let raw_hwnd = hwnd.0 as isize;
+        self.handle = Some(std::thread::spawn(move || {
+            while active.load(Ordering::Acquire) {
+                let flushed = unsafe { DwmFlush() }.is_ok();
+                if !flushed {
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+                if !active.load(Ordering::Acquire) {
+                    break;
+                }
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(raw_hwnd as *mut c_void)),
+                        msg,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+        }));
+    }
+
+    fn stop(&mut self) {
+        self.active.store(false, Ordering::Release);
+    }
+}
+
+impl Drop for VsyncTicker {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 type PuckClickHandler = Box<dyn Fn() + Send + Sync>;
@@ -280,6 +344,7 @@ pub fn post_puck_state(puck_hwnd_raw: isize, state: PuckState) {
         PuckState::Idle => 0usize,
         PuckState::Live => 1usize,
         PuckState::Error => 2usize,
+        PuckState::Sliver => 3usize,
     };
     unsafe {
         let _ = PostMessageW(
@@ -299,24 +364,47 @@ struct PuckInner {
     painter: D2DPainter,
     /// Left button went down on the puck and has not been released yet.
     pressed: bool,
-    /// Wheel HWND used to forward catch-zone arm/disarm requests.
+    /// Cursor is currently tracked via `TrackMouseEvent(TME_LEAVE)`.
+    tracking_hover: bool,
+    /// Wheel HWND used to forward catch-zone arm/disarm and state sync messages.
     notify_hwnd: HWND,
-    /// Cursor position where the left button went down inside the catch
-    /// zone; `Some` while the button is held, until release.
+    /// Cursor position where the left button went down anywhere on screen;
+    /// `Some` while the button is held, until release.
     drag_origin: Option<POINT>,
     /// Catch zone currently shown for an in-progress drag.
     catch_armed: bool,
-    /// Puck is shown (not hidden by pause).
-    visible: bool,
-    /// User asked to keep the puck hidden.
-    user_hidden: bool,
-    /// Auto-hide feature enabled by the app layer.
-    auto_hide: bool,
-    /// Auto-hide currently has the puck hidden; any mouse activity wakes it.
-    auto_hidden: bool,
+    /// Auto-hide / sliver slide / welcome slide+pulse state machine.
+    motion: PuckMotion,
+    /// Timestamp of the previous `WM_CHALK_PUCK_ANIM_TICK` frame.
+    last_anim_tick: Option<Instant>,
+    /// Vsync ticker driving puck slide and welcome pulse frames.
+    vsync: VsyncTicker,
+    /// Last applied horizontal pixel offset so `SetWindowPos` only runs when changed.
+    last_dx_px: i32,
+    /// Last effective paint state so repaints only happen on real visual changes.
+    last_painted_state: PuckState,
 }
 
 impl PuckInner {
+    fn effective_paint_state(&self) -> PuckState {
+        if self.motion.welcome_ring_lit() {
+            PuckState::Live
+        } else if self.motion.is_sliver_visual() && self.state == PuckState::Idle {
+            PuckState::Sliver
+        } else {
+            self.state
+        }
+    }
+
+    fn current_dx_px(&self) -> i32 {
+        let entry = self.motion.entry_factor();
+        if entry > 0.0 {
+            puck_entry_offset_px(self.corner, self.dpi, entry)
+        } else {
+            puck_sliver_offset_px(self.corner, self.dpi, self.motion.tuck_factor())
+        }
+    }
+
     fn relayout_and_paint(&mut self, hwnd: HWND, new_dpi: u32) {
         let dpi = if new_dpi == 0 { 96 } else { new_dpi };
         let work = primary_work_area();
@@ -326,111 +414,146 @@ impl PuckInner {
         self.dpi = dpi;
         self.win_rect = win;
 
+        let dx = self.current_dx_px();
+        self.last_dx_px = dx;
+        let shifted = offset_rect_x(win, dx);
+        let paint_state = self.effective_paint_state();
+        self.last_painted_state = paint_state;
+
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
                 Some(HWND_TOPMOST),
-                win.left,
-                win.top,
-                win.right - win.left,
-                win.bottom - win.top,
+                shifted.left,
+                shifted.top,
+                shifted.right - shifted.left,
+                shifted.bottom - shifted.top,
                 SWP_NOACTIVATE | SWP_NOOWNERZORDER,
             );
         }
 
-        if let Err(err) = self.painter.paint_puck_window(hwnd, win, self.state, dpi) {
+        if let Err(err) = self
+            .painter
+            .paint_puck_window(hwnd, shifted, paint_state, dpi)
+        {
             eprintln!("chalk: failed to paint puck: {err}");
         }
     }
 
-    fn repaint(&self, hwnd: HWND) {
+    fn repaint(&mut self, hwnd: HWND) {
+        let shifted = offset_rect_x(self.win_rect, self.last_dx_px);
+        let paint_state = self.effective_paint_state();
+        self.last_painted_state = paint_state;
         if let Err(err) = self
             .painter
-            .paint_puck_window(hwnd, self.win_rect, self.state, self.dpi)
+            .paint_puck_window(hwnd, shifted, paint_state, self.dpi)
         {
             eprintln!("chalk: failed to repaint puck: {err}");
         }
     }
 
-    /// Applies the effective visibility: shown only when not paused, not
-    /// user-hidden, and not auto-hidden.
-    fn sync_visibility(&mut self, hwnd: HWND) {
-        let show = self.visible && !self.user_hidden && !self.auto_hidden;
-        unsafe {
-            let _ = ShowWindow(hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
-            if show {
+    /// Applies any position/ring changes from `self.motion` and starts or stops
+    /// the puck's `DwmFlush` vsync ticker accordingly.
+    fn sync_motion_ui(&mut self, hwnd: HWND) {
+        if !self.motion.is_shown_to_user() {
+            self.vsync.stop();
+            self.last_anim_tick = None;
+            return;
+        }
+
+        let dx = self.current_dx_px();
+        if dx != self.last_dx_px {
+            self.last_dx_px = dx;
+            let shifted = offset_rect_x(self.win_rect, dx);
+            unsafe {
                 let _ = SetWindowPos(
                     hwnd,
                     Some(HWND_TOPMOST),
+                    shifted.left,
+                    shifted.top,
                     0,
                     0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
+            }
+        }
+
+        let desired_paint = self.effective_paint_state();
+        if desired_paint != self.last_painted_state {
+            self.repaint(hwnd);
+        }
+
+        if self.motion.is_animating() {
+            if self.last_anim_tick.is_none() {
+                self.last_anim_tick = Some(Instant::now());
+            }
+            self.vsync.start(hwnd, WM_CHALK_PUCK_ANIM_TICK);
+        } else {
+            self.vsync.stop();
+            self.last_anim_tick = None;
+        }
+    }
+
+    /// Applies the effective visibility (`visible && !user_hidden`) and informs
+    /// `wheel_hwnd` whether OLE drops may be accepted.
+    fn sync_visibility(&mut self, hwnd: HWND) {
+        let show = self.motion.is_shown_to_user();
+        if !self.notify_hwnd.0.is_null() {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(self.notify_hwnd),
+                    WM_CHALK_SET_ACCEPTS_DROPS,
+                    WPARAM(usize::from(self.motion.accepts_drops())),
+                    LPARAM(0),
+                );
+            }
+        }
+        unsafe {
+            let _ = ShowWindow(hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            if show {
+                let dx = self.current_dx_px();
+                self.last_dx_px = dx;
+                let shifted = offset_rect_x(self.win_rect, dx);
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    shifted.left,
+                    shifted.top,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
                 );
                 self.repaint(hwnd);
             }
         }
+        self.sync_motion_ui(hwnd);
     }
 
-    /// 1 Hz auto-hide check. The timer exists only while auto-hide is
-    /// enabled; it never runs at idle otherwise. Hides after
-    /// `AUTO_HIDE_IDLE_MS` without input and wakes on the next activity
-    /// (WM_INPUT also wakes immediately).
+    /// 1 Hz auto-hide check. The timer exists only while auto-hide is enabled.
     fn pump_auto_hide(&mut self, hwnd: HWND) {
-        if !self.auto_hide || !self.visible || self.user_hidden {
-            return;
-        }
-        if DRAG_ACTIVE.load(Ordering::Relaxed) {
-            return; // never hide mid-drag
-        }
-        if !self.auto_hidden && idle_ms() > AUTO_HIDE_IDLE_MS {
-            self.auto_hidden = true;
-            unsafe {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-            }
-        } else if self.auto_hidden && idle_ms() <= AUTO_HIDE_IDLE_MS {
-            self.auto_hidden = false;
-            self.sync_visibility(hwnd);
+        self.motion
+            .set_dragging(DRAG_ACTIVE.load(Ordering::Relaxed) || self.catch_armed);
+        if self.motion.tick_idle(u64::from(PUCK_AUTOHIDE_FRAME_MS)) {
+            self.sync_motion_ui(hwnd);
         }
     }
 
-    /// `WM_INPUT` handler: tracks activity for auto-hide and detects the
-    /// start of a file drag inside the catch zone (Fix 2). Event-driven via
-    /// `RIDEV_INPUTSINK`; runs only while the mouse button state changes or
-    /// moves — never at idle.
-    fn handle_raw_input(&mut self, hwnd: HWND, lparam: LPARAM) {
-        note_activity();
+    fn pump_puck_anim(&mut self, hwnd: HWND) {
+        let now = Instant::now();
+        let dt_ms = self
+            .last_anim_tick
+            .replace(now)
+            .map(|prev| now.saturating_duration_since(prev).as_millis().min(200) as u32)
+            .unwrap_or(16);
+        let _ = self.motion.tick_anim(dt_ms);
+        self.sync_motion_ui(hwnd);
+    }
 
-        // Any activity wakes an auto-hidden puck immediately.
-        if self.auto_hidden && self.visible && !self.user_hidden {
-            self.auto_hidden = false;
-            self.sync_visibility(hwnd);
-        }
-
-        let Some(mouse) = raw_mouse(lparam) else {
-            return;
-        };
-        let buttons = mouse.us_button_flags;
-
-        if buttons & RI_MOUSE_LEFT_BUTTON_DOWN != 0 {
-            // Only drags that begin inside the catch zone can arm it — a drag
-            // started elsewhere must never raise our invisible window.
-            let mut pos = POINT::default();
-            if unsafe { GetCursorPos(&mut pos) }.is_ok() {
-                let zone = catch_rect(self.corner, primary_work_area(), self.dpi);
-                let inside = pos.x >= zone.left
-                    && pos.x <= zone.right
-                    && pos.y >= zone.top
-                    && pos.y <= zone.bottom;
-                if inside {
-                    self.drag_origin = Some(pos);
-                }
-            }
-        } else if buttons & RI_MOUSE_LEFT_BUTTON_UP != 0 {
-            self.drag_origin = None;
-            if self.catch_armed {
-                self.catch_armed = false;
+    fn disarm_catch_now(&mut self) {
+        self.drag_origin = None;
+        if self.catch_armed {
+            self.catch_armed = false;
+            if !self.notify_hwnd.0.is_null() {
                 unsafe {
                     let _ = PostMessageW(
                         Some(self.notify_hwnd),
@@ -440,7 +563,36 @@ impl PuckInner {
                     );
                 }
             }
-        } else if self.drag_origin.is_some() && !self.catch_armed {
+        }
+    }
+
+    /// `WM_INPUT` handler: detects the start of a drag anywhere on screen (past
+    /// `SM_CXDRAG`/`SM_CYDRAG`) to arm the corner catch zone and wake a tucked
+    /// sliver. Ignored when paused or user-hidden.
+    fn handle_raw_input(&mut self, hwnd: HWND, lparam: LPARAM) {
+        if !self.motion.accepts_drops() {
+            self.disarm_catch_now();
+            return;
+        }
+
+        let Some(mouse) = raw_mouse(lparam) else {
+            return;
+        };
+        let buttons = mouse.us_button_flags;
+
+        if buttons & RI_MOUSE_LEFT_BUTTON_DOWN != 0 {
+            if !self.pressed {
+                let mut pos = POINT::default();
+                if unsafe { GetCursorPos(&mut pos) }.is_ok() {
+                    self.drag_origin = Some(pos);
+                }
+            }
+        } else if buttons & RI_MOUSE_LEFT_BUTTON_UP != 0 {
+            self.motion
+                .set_dragging(DRAG_ACTIVE.load(Ordering::Relaxed));
+            self.disarm_catch_now();
+            self.sync_motion_ui(hwnd);
+        } else if self.drag_origin.is_some() && !self.catch_armed && !self.pressed {
             // Button still held and the cursor moved: arm once the movement
             // passes the system drag threshold (SM_CXDRAG/SM_CYDRAG).
             let mut pos = POINT::default();
@@ -452,13 +604,17 @@ impl PuckInner {
                 if (pos.x - origin.x).abs() > threshold_x || (pos.y - origin.y).abs() > threshold_y
                 {
                     self.catch_armed = true;
-                    unsafe {
-                        let _ = PostMessageW(
-                            Some(self.notify_hwnd),
-                            WM_CHALK_CATCH_ARM,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
+                    self.motion.set_dragging(true);
+                    self.sync_motion_ui(hwnd);
+                    if !self.notify_hwnd.0.is_null() {
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(self.notify_hwnd),
+                                WM_CHALK_CATCH_ARM,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
                     }
                 }
             }
@@ -547,6 +703,14 @@ pub struct WheelUi {
     animations: bool,
     /// Start of the open/close animation; `None` when settled.
     anim_start: Option<Instant>,
+    /// HWND (`puck`, `wheel`, or `catch`) currently holding OLE `DragEnter`.
+    active_drop_hwnd: isize,
+    /// Tile index pulsing briefly on Drop before collapsing.
+    drop_pulse: Option<usize>,
+    /// False while paused or user-hidden (`hide_puck`).
+    accepts_drops: bool,
+    /// Display-refresh vsync ticker (`DwmFlush`) while the wheel animates.
+    vsync: VsyncTicker,
 }
 
 impl WheelUi {
@@ -555,6 +719,7 @@ impl WheelUi {
             PuckState::Idle => 0usize,
             PuckState::Live => 1usize,
             PuckState::Error => 2usize,
+            PuckState::Sliver => 3usize,
         };
         unsafe {
             let _ = PostMessageW(
@@ -635,15 +800,17 @@ impl WheelUi {
         }
     }
 
-    /// Starts the wheel if the drag is a single known kind. Returns `false` for an
-    /// unknown or mixed drag, which leaves the wheel hidden and the effect NONE.
-    pub fn drag_enter(&mut self, paths: Vec<PathBuf>, pt: POINT) -> bool {
-        if paths.is_empty() {
+    /// Starts the wheel if drops are accepted and the drag is a single known kind.
+    /// Returns `false` for paused/hidden or unknown/mixed drags.
+    pub fn drag_enter_from(&mut self, from_hwnd: isize, paths: Vec<PathBuf>, pt: POINT) -> bool {
+        if !self.accepts_drops || paths.is_empty() {
             return false;
         }
         let Some(kind) = catalog::kind_of(&paths) else {
             return false;
         };
+
+        self.active_drop_hwnd = from_hwnd;
 
         // A new drag supersedes any collapse still finishing.
         self.cancel_close();
@@ -804,13 +971,39 @@ impl WheelUi {
         hover.is_some()
     }
 
+    /// Records OLE `DragLeave` from `from_hwnd` and defers collapse to the
+    /// message queue so transitions between `catch_hwnd`, `wheel_hwnd`, and
+    /// `puck_hwnd` preserve the live session.
+    pub fn drag_leave_from(&mut self, from_hwnd: isize) {
+        if self.active_drop_hwnd != 0 && self.active_drop_hwnd != from_hwnd {
+            return;
+        }
+        self.active_drop_hwnd = 0;
+        unsafe {
+            let _ = PostMessageW(
+                Some(self.wheel_hwnd),
+                WM_CHALK_DRAG_LEAVE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+
+    fn handle_deferred_drag_leave(&mut self) {
+        if self.active_drop_hwnd == 0 {
+            self.commit_drag_leave();
+        }
+    }
+
     /// Hides everything and returns the puck to idle. With animations on the
     /// wheel collapses first (~120 ms); the session is kept in `closing`.
-    pub fn drag_leave(&mut self) {
+    pub fn commit_drag_leave(&mut self) {
+        self.active_drop_hwnd = 0;
         if self.session.is_none() && self.closing.is_none() {
             self.hide_layers();
             self.set_puck(PuckState::Idle);
             self.disarm_catch();
+            DRAG_ACTIVE.store(false, Ordering::Relaxed);
             return;
         }
         if self.closing.is_some() {
@@ -820,13 +1013,15 @@ impl WheelUi {
             self.hide_layers();
             self.set_puck(PuckState::Idle);
             self.disarm_catch();
+            DRAG_ACTIVE.store(false, Ordering::Relaxed);
             return;
         };
-        self.begin_close(session);
+        self.begin_close(session, None);
     }
 
     /// Resolves the drop against the fresh path list and hides the wheel.
     pub fn finish_drop(&mut self, paths: Vec<PathBuf>, pt: POINT) -> Option<DropOutcome> {
+        self.active_drop_hwnd = 0;
         let mut session = self.session.take()?;
         let (hover, _) = update_selection(&mut session, pt);
 
@@ -841,39 +1036,35 @@ impl WheelUi {
                 },
             });
 
-        self.begin_close(session);
+        let pulse = if outcome.is_some() { hover } else { None };
+        self.begin_close(session, pulse);
         outcome
     }
 
     /// Moves a finished session into the collapse animation, or hides at once
     /// when animations are off.
-    fn begin_close(&mut self, session: WheelSession) {
+    fn begin_close(&mut self, session: WheelSession, drop_pulse: Option<usize>) {
         if !self.animations {
+            self.vsync.stop();
+            self.drop_pulse = None;
             self.hide_layers();
             self.set_puck(PuckState::Idle);
             self.disarm_catch();
             DRAG_ACTIVE.store(false, Ordering::Relaxed);
             return;
         }
+        self.drop_pulse = drop_pulse;
         self.anim_start = Some(Instant::now());
         self.closing = Some(session);
-        unsafe {
-            let _ = SetTimer(
-                Some(self.wheel_hwnd),
-                WHEEL_ANIM_TIMER,
-                WHEEL_ANIM_FRAME_MS,
-                None,
-            );
-        }
+        self.vsync.start(self.wheel_hwnd, WM_CHALK_ANIM_TICK);
         self.repaint_closing();
     }
 
     /// Drops a pending collapse (new drag arrived mid-animation).
     fn cancel_close(&mut self) {
         if self.closing.take().is_some() {
-            unsafe {
-                let _ = KillTimer(Some(self.wheel_hwnd), WHEEL_ANIM_TIMER);
-            }
+            self.vsync.stop();
+            self.drop_pulse = None;
             self.anim_start = None;
             self.hide_layers();
         }
@@ -881,11 +1072,10 @@ impl WheelUi {
 
     /// Final hide after the collapse animation completes.
     fn finish_close(&mut self) {
+        self.vsync.stop();
         self.closing = None;
+        self.drop_pulse = None;
         self.anim_start = None;
-        unsafe {
-            let _ = KillTimer(Some(self.wheel_hwnd), WHEEL_ANIM_TIMER);
-        }
         self.hide_layers();
         self.set_puck(PuckState::Idle);
         self.disarm_catch();
@@ -897,24 +1087,16 @@ impl WheelUi {
         if !self.animations {
             return;
         }
+        self.drop_pulse = None;
         self.anim_start = Some(Instant::now());
-        unsafe {
-            let _ = SetTimer(
-                Some(self.wheel_hwnd),
-                WHEEL_ANIM_TIMER,
-                WHEEL_ANIM_FRAME_MS,
-                None,
-            );
-        }
+        self.vsync.start(self.wheel_hwnd, WM_CHALK_ANIM_TICK);
     }
 
-    /// `WM_TIMER` on the wheel HWND: advances the open/close animation. The
-    /// timer exists only while a wheel is animating — never at idle.
+    /// `WM_CHALK_ANIM_TICK` on the wheel HWND: advances the open/close animation
+    /// at the display's refresh rate via `DwmFlush`. Never runs at idle.
     fn pump_anim(&mut self) {
         let Some(start) = self.anim_start else {
-            unsafe {
-                let _ = KillTimer(Some(self.wheel_hwnd), WHEEL_ANIM_TIMER);
-            }
+            self.vsync.stop();
             return;
         };
         let t = start.elapsed().as_secs_f32() * 1000.0;
@@ -923,9 +1105,7 @@ impl WheelUi {
             // Opening.
             if t >= WHEEL_OPEN_MS as f32 {
                 self.anim_start = None;
-                unsafe {
-                    let _ = KillTimer(Some(self.wheel_hwnd), WHEEL_ANIM_TIMER);
-                }
+                self.vsync.stop();
                 self.repaint_wheel();
             } else {
                 self.repaint_wheel();
@@ -937,9 +1117,7 @@ impl WheelUi {
                 self.repaint_closing();
             }
         } else {
-            unsafe {
-                let _ = KillTimer(Some(self.wheel_hwnd), WHEEL_ANIM_TIMER);
-            }
+            self.vsync.stop();
             self.anim_start = None;
         }
     }
@@ -949,7 +1127,13 @@ impl WheelUi {
             .map(|start| start.elapsed().as_secs_f32() * 1000.0)
     }
 
-    fn paint_session(&self, session: &WheelSession, anim_ms: Option<f32>, closing: bool) {
+    fn paint_session(
+        &self,
+        session: &WheelSession,
+        anim_ms: Option<f32>,
+        closing: bool,
+        drop_pulse: Option<usize>,
+    ) {
         let caption = session.caption();
         let paint = WheelPaint {
             tiles: &session.tiles,
@@ -958,6 +1142,7 @@ impl WheelUi {
             caption: &caption,
             anim_ms,
             closing,
+            drop_pulse,
         };
 
         if let Err(err) = self.painter.paint_wheel_window(
@@ -977,14 +1162,14 @@ impl WheelUi {
         let Some(session) = self.session.as_ref() else {
             return;
         };
-        self.paint_session(session, self.anim_ms(), false);
+        self.paint_session(session, self.anim_ms(), false, None);
     }
 
     fn repaint_closing(&self) {
         let Some(session) = self.closing.as_ref() else {
             return;
         };
-        self.paint_session(session, self.anim_ms(), true);
+        self.paint_session(session, self.anim_ms(), true, self.drop_pulse);
     }
 
     fn repaint_thumb(&self) {
@@ -1269,6 +1454,7 @@ impl Overlay {
         let puck = puck_rect(corner, work, dpi);
         let win = puck_window_rect(puck, dpi);
 
+        let animations = query_windows_animations();
         let painter = D2DPainter::new()?;
         let inner = Box::new(PuckInner {
             corner,
@@ -1277,13 +1463,15 @@ impl Overlay {
             win_rect: win,
             painter,
             pressed: false,
+            tracking_hover: false,
             notify_hwnd: HWND::default(),
             drag_origin: None,
             catch_armed: false,
-            visible: true,
-            user_hidden: false,
-            auto_hide: false,
-            auto_hidden: false,
+            motion: PuckMotion::new(animations),
+            last_anim_tick: None,
+            vsync: VsyncTicker::default(),
+            last_dx_px: 0,
+            last_painted_state: PuckState::Idle,
         });
         let raw_inner = Box::into_raw(inner);
 
@@ -1401,15 +1589,6 @@ impl Overlay {
 
         let fonts = load_private_fonts()?;
         let text = WheelText::new(&fonts)?;
-        let mut animation_flag = 0i32;
-        unsafe {
-            let _ = SystemParametersInfoW(
-                SPI_GETCLIENTAREAANIMATION,
-                0,
-                Some(std::ptr::from_mut(&mut animation_flag).cast()),
-                Default::default(),
-            );
-        }
         let ui = Rc::new(RefCell::new(WheelUi {
             corner,
             puck_hwnd,
@@ -1424,8 +1603,12 @@ impl Overlay {
             closing: None,
             next_serial: 0,
             thumb_results: Arc::new(Mutex::new(Vec::new())),
-            animations: animation_flag != 0,
+            animations,
             anim_start: None,
+            active_drop_hwnd: 0,
+            drop_pulse: None,
+            accepts_drops: true,
+            vsync: VsyncTicker::default(),
         }));
 
         // The wheel wnd proc reaches the shared UI through GWLP_USERDATA. The
@@ -1435,9 +1618,9 @@ impl Overlay {
             SetWindowLongPtrW(wheel_hwnd, GWLP_USERDATA, Rc::as_ptr(&ui) as isize);
         }
 
-        let drop_puck = DropTarget::create(Rc::clone(&ui), handler.clone());
-        let drop_wheel = DropTarget::create(Rc::clone(&ui), handler.clone());
-        let drop_catch = DropTarget::create(Rc::clone(&ui), handler);
+        let drop_puck = DropTarget::create(puck_hwnd.0 as isize, Rc::clone(&ui), handler.clone());
+        let drop_wheel = DropTarget::create(wheel_hwnd.0 as isize, Rc::clone(&ui), handler.clone());
+        let drop_catch = DropTarget::create(catch_hwnd.0 as isize, Rc::clone(&ui), handler);
 
         unsafe {
             if let Err(err) = RegisterDragDrop(puck_hwnd, &drop_puck) {
@@ -1490,6 +1673,7 @@ impl Overlay {
             PuckState::Idle => 0usize,
             PuckState::Live => 1usize,
             PuckState::Error => 2usize,
+            PuckState::Sliver => 3usize,
         };
         unsafe {
             let _ = PostMessageW(
@@ -1605,10 +1789,11 @@ impl Overlay {
     #[cfg(test)]
     pub fn show_demo_wheel(&self, paths: Vec<PathBuf>, cursor: POINT) {
         if let Ok(mut ui) = self.ui.try_borrow_mut() {
-            // Tests have no message pump for the animation timer; paint the
+            // Tests have no message pump for the vsync ticker; paint the
             // settled wheel immediately.
             ui.animations = false;
-            let _ = ui.drag_enter(paths, cursor);
+            let wheel_hwnd = ui.wheel_hwnd.0 as isize;
+            let _ = ui.drag_enter_from(wheel_hwnd, paths, cursor);
             let _ = ui.drag_over(cursor);
         }
     }
@@ -1628,11 +1813,11 @@ impl Overlay {
         self.ui.try_borrow_mut().ok()?.finish_drop(Vec::new(), pt)
     }
 
-    /// Test hook: cancel the drag.
+    /// Test hook: cancel the drag synchronously (tests have no message loop).
     #[cfg(test)]
     pub fn demo_drag_leave(&self) {
         if let Ok(mut ui) = self.ui.try_borrow_mut() {
-            ui.drag_leave();
+            ui.commit_drag_leave();
         }
     }
 }
@@ -1765,6 +1950,7 @@ unsafe extern "system" fn overlay_wnd_proc(
             WM_CHALK_CATCH_ARM => {
                 if let Some(ui) = wheel_ui(hwnd)
                     && let Ok(mut ui) = (*ui).try_borrow_mut()
+                    && ui.accepts_drops
                 {
                     ui.arm_catch();
                 }
@@ -1778,9 +1964,56 @@ unsafe extern "system" fn overlay_wnd_proc(
                 }
                 LRESULT(0)
             }
-            WM_TIMER => {
-                // Only the wheel HWND owns WHEEL_ANIM_TIMER; it exists solely
-                // while an open/close animation is in flight.
+            WM_CHALK_DRAG_LEAVE => {
+                if let Some(ui) = wheel_ui(hwnd)
+                    && let Ok(mut ui) = (*ui).try_borrow_mut()
+                {
+                    ui.handle_deferred_drag_leave();
+                }
+                LRESULT(0)
+            }
+            WM_CHALK_SET_ACCEPTS_DROPS => {
+                if let Some(ui) = wheel_ui(hwnd)
+                    && let Ok(mut ui) = (*ui).try_borrow_mut()
+                {
+                    ui.accepts_drops = wparam.0 != 0;
+                    if !ui.accepts_drops {
+                        ui.commit_drag_leave();
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_CHALK_SET_CORNER => {
+                let next = match wparam.0 {
+                    0 => Corner::TopLeft,
+                    1 => Corner::TopRight,
+                    2 => Corner::BottomLeft,
+                    _ => Corner::BottomRight,
+                };
+                if let Some(ui) = wheel_ui(hwnd)
+                    && let Ok(mut ui) = (*ui).try_borrow_mut()
+                {
+                    ui.corner = next;
+                    ui.disarm_catch();
+                    if ui.session.is_some() {
+                        let dpi = window_dpi(ui.wheel_hwnd);
+                        ui.relayout_session(dpi);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_SETTINGCHANGE => {
+                if wparam.0 == SPI_SETCLIENTAREAANIMATION.0 as usize || wparam.0 == 0 {
+                    let enabled = query_windows_animations();
+                    if let Some(ui) = wheel_ui(hwnd)
+                        && let Ok(mut ui) = (*ui).try_borrow_mut()
+                    {
+                        ui.animations = enabled;
+                    }
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_CHALK_ANIM_TICK => {
                 if let Some(ui) = wheel_ui(hwnd)
                     && let Ok(mut ui) = (*ui).try_borrow_mut()
                 {
@@ -1825,13 +2058,21 @@ unsafe extern "system" fn puck_wnd_proc(
                 LRESULT(0)
             }
             WM_SETTINGCHANGE => {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PuckInner;
                 if wparam.0 == SPI_SETWORKAREA.0 as usize {
-                    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PuckInner;
                     if let Some(inner) = ptr.as_mut() {
                         let dpi = primary_monitor_dpi();
                         inner.relayout_and_paint(hwnd, dpi);
                     }
                     return LRESULT(0);
+                }
+                if (wparam.0 == SPI_SETCLIENTAREAANIMATION.0 as usize || wparam.0 == 0)
+                    && let Some(inner) = ptr.as_mut()
+                {
+                    inner
+                        .motion
+                        .set_animations_enabled(query_windows_animations());
+                    inner.sync_motion_ui(hwnd);
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
@@ -1841,12 +2082,41 @@ unsafe extern "system" fn puck_wnd_proc(
                     let next = match wparam.0 {
                         1 => PuckState::Live,
                         2 => PuckState::Error,
+                        3 => PuckState::Sliver,
                         _ => PuckState::Idle,
                     };
                     if inner.state != next {
                         inner.state = next;
                         inner.repaint(hwnd);
                     }
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PuckInner;
+                if let Some(inner) = ptr.as_mut() {
+                    if !inner.tracking_hover {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        if TrackMouseEvent(&mut tme).is_ok() {
+                            inner.tracking_hover = true;
+                        }
+                    }
+                    inner.motion.set_hovering(true);
+                    inner.sync_motion_ui(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PuckInner;
+                if let Some(inner) = ptr.as_mut() {
+                    inner.tracking_hover = false;
+                    inner.motion.set_hovering(false);
+                    inner.sync_motion_ui(hwnd);
                 }
                 LRESULT(0)
             }
@@ -1878,12 +2148,16 @@ unsafe extern "system" fn puck_wnd_proc(
                 LRESULT(0)
             }
             WM_INPUT => {
-                // Raw-input sink: every mouse event reaches us, foreground or
-                // not. Drives activity tracking, auto-hide wake, and catch-zone
-                // arming. Never fires at idle.
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PuckInner;
                 if let Some(inner) = ptr.as_mut() {
                     inner.handle_raw_input(hwnd, lparam);
+                }
+                LRESULT(0)
+            }
+            WM_CHALK_PUCK_ANIM_TICK => {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PuckInner;
+                if let Some(inner) = ptr.as_mut() {
+                    inner.pump_puck_anim(hwnd);
                 }
                 LRESULT(0)
             }
@@ -1893,18 +2167,6 @@ unsafe extern "system" fn puck_wnd_proc(
                     if let Some(inner) = ptr.as_mut() {
                         inner.pump_auto_hide(hwnd);
                     }
-                    return LRESULT(0);
-                }
-                if wparam.0 == WELCOME_TIMER {
-                    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PuckInner;
-                    if let Some(inner) = ptr.as_mut()
-                        && inner.state == PuckState::Live
-                        && !DRAG_ACTIVE.load(Ordering::Relaxed)
-                    {
-                        inner.state = PuckState::Idle;
-                        inner.repaint(hwnd);
-                    }
-                    let _ = KillTimer(Some(hwnd), WELCOME_TIMER);
                     return LRESULT(0);
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1918,19 +2180,17 @@ unsafe extern "system" fn puck_wnd_proc(
                 if let Some(inner) = ptr.as_mut()
                     && !DRAG_ACTIVE.load(Ordering::Relaxed)
                 {
-                    // Brief Live pulse as the welcome cue; the card layer owns
-                    // the real welcome UX (Fix 3 hook).
-                    inner.state = PuckState::Live;
-                    inner.repaint(hwnd);
-                    let _ = SetTimer(Some(hwnd), WELCOME_TIMER, WELCOME_PULSE_MS, None);
+                    inner.motion.start_welcome();
+                    inner.sync_motion_ui(hwnd);
                 }
                 LRESULT(0)
             }
             WM_CHALK_SET_AUTO_HIDE => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PuckInner;
                 if let Some(inner) = ptr.as_mut() {
-                    inner.auto_hide = wparam.0 != 0;
-                    if inner.auto_hide {
+                    let enabled = wparam.0 != 0;
+                    inner.motion.set_auto_hide(enabled);
+                    if enabled {
                         let _ = SetTimer(
                             Some(hwnd),
                             PUCK_AUTOHIDE_TIMER,
@@ -1939,27 +2199,17 @@ unsafe extern "system" fn puck_wnd_proc(
                         );
                     } else {
                         let _ = KillTimer(Some(hwnd), PUCK_AUTOHIDE_TIMER);
-                        if inner.auto_hidden {
-                            inner.auto_hidden = false;
-                            inner.sync_visibility(hwnd);
-                        }
                     }
+                    inner.sync_motion_ui(hwnd);
                 }
                 LRESULT(0)
             }
             WM_CHALK_SET_USER_HIDDEN => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PuckInner;
                 if let Some(inner) = ptr.as_mut() {
-                    inner.user_hidden = wparam.0 != 0;
-                    if inner.user_hidden && inner.catch_armed {
-                        inner.catch_armed = false;
-                        inner.drag_origin = None;
-                        let _ = PostMessageW(
-                            Some(inner.notify_hwnd),
-                            WM_CHALK_CATCH_DISARM,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
+                    inner.motion.set_user_hidden(wparam.0 != 0);
+                    if !inner.motion.accepts_drops() {
+                        inner.disarm_catch_now();
                     }
                     inner.sync_visibility(hwnd);
                 }
@@ -1968,18 +2218,9 @@ unsafe extern "system" fn puck_wnd_proc(
             WM_CHALK_SET_VISIBLE => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PuckInner;
                 if let Some(inner) = ptr.as_mut() {
-                    inner.visible = wparam.0 != 0;
-                    if !inner.visible {
-                        inner.drag_origin = None;
-                        if inner.catch_armed {
-                            inner.catch_armed = false;
-                            let _ = PostMessageW(
-                                Some(inner.notify_hwnd),
-                                WM_CHALK_CATCH_DISARM,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
-                        }
+                    inner.motion.set_visible(wparam.0 != 0);
+                    if !inner.motion.accepts_drops() {
+                        inner.disarm_catch_now();
                     }
                     inner.sync_visibility(hwnd);
                 }
@@ -1998,6 +2239,14 @@ unsafe extern "system" fn puck_wnd_proc(
                         inner.corner = next;
                         let dpi = primary_monitor_dpi();
                         inner.relayout_and_paint(hwnd, dpi);
+                    }
+                    if !inner.notify_hwnd.0.is_null() {
+                        let _ = PostMessageW(
+                            Some(inner.notify_hwnd),
+                            WM_CHALK_SET_CORNER,
+                            wparam,
+                            LPARAM(0),
+                        );
                     }
                 }
                 LRESULT(0)
@@ -2687,6 +2936,69 @@ mod tests {
         }
 
         overlay.demo_drag_leave();
+        overlay.destroy_all();
+    }
+
+    #[test]
+    fn drop_handoff_between_catch_and_wheel_preserves_session_and_honors_hide() {
+        let overlay = Overlay::create(Corner::BottomRight).expect("create overlay");
+        let dpi = primary_monitor_dpi();
+        let work = primary_work_area();
+        let center = wheel_center_px(Corner::BottomRight, work, dpi);
+        let cursor = ring_point(center, 180.0, 160.0, dpi);
+        let photo = vec![PathBuf::from("photo.png")];
+        let catch_hwnd = overlay.catch_hwnd().0 as isize;
+        let wheel_hwnd = overlay.wheel_hwnd().0 as isize;
+
+        let (initial_serial, initial_start) = {
+            let mut ui = overlay.ui.borrow_mut();
+            ui.animations = false;
+            assert!(ui.drag_enter_from(catch_hwnd, photo.clone(), cursor));
+            let s = ui.session.as_ref().expect("session after catch enter");
+            (s.serial, s.start_deg)
+        };
+
+        // OLE moves from catch_hwnd to wheel_hwnd: Leave(catch) then Enter(wheel).
+        {
+            let mut ui = overlay.ui.borrow_mut();
+            ui.drag_leave_from(catch_hwnd);
+            assert!(ui.drag_enter_from(wheel_hwnd, photo.clone(), cursor));
+            // Deferred WM_CHALK_DRAG_LEAVE arrives after wheel already took ownership.
+            ui.handle_deferred_drag_leave();
+            let s = ui
+                .session
+                .as_ref()
+                .expect("session preserved across handoff");
+            assert_eq!(s.serial, initial_serial);
+            assert_eq!(s.start_deg, initial_start);
+        }
+
+        // Hidden/paused drops must be rejected and any live session closed.
+        unsafe {
+            SendMessageW(
+                overlay.wheel_hwnd(),
+                WM_CHALK_SET_ACCEPTS_DROPS,
+                Some(WPARAM(0)),
+                Some(LPARAM(0)),
+            );
+        }
+        {
+            let mut ui = overlay.ui.borrow_mut();
+            assert!(ui.session.is_none());
+            assert!(!ui.drag_enter_from(catch_hwnd, photo, cursor));
+        }
+
+        // Corner changes propagate to WheelUi too.
+        unsafe {
+            SendMessageW(
+                overlay.wheel_hwnd(),
+                WM_CHALK_SET_CORNER,
+                Some(WPARAM(0)),
+                Some(LPARAM(0)),
+            );
+        }
+        assert_eq!(overlay.ui.borrow().corner, Corner::TopLeft);
+
         overlay.destroy_all();
     }
 }

@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
 
 use crate::dpi::dip_to_px;
-use crate::ux_timing::{CATCH_ZONE_PX, TILE_ENTRY_DISTANCE_PX};
+use crate::ux_timing::{CATCH_ZONE_PX, PUCK_SLIVER_DIP, TILE_ENTRY_DISTANCE_PX};
 
 /// Screen corner that hosts the puck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -164,6 +164,41 @@ pub fn puck_window_rect(puck: RECT, dpi: u32) -> RECT {
         top: puck.top - pad,
         right: puck.right + pad,
         bottom: puck.bottom + pad,
+    }
+}
+
+/// Horizontal pixel shift for the puck window at `tuck` in `0.0..=1.0`,
+/// where `0.0` is the resting corner position and `1.0` tucks the puck into
+/// the screen edge with only `PUCK_SLIVER_DIP` (6 DIP) visible.
+pub fn puck_sliver_offset_px(corner: Corner, dpi: u32, tuck: f32) -> i32 {
+    let max_shift_dip = PUCK_INSET_X_DIP + PUCK_SIZE_DIP - PUCK_SLIVER_DIP;
+    let shift_dip = max_shift_dip * tuck.clamp(0.0, 1.0);
+    let px = dip_to_px(shift_dip, dpi);
+    match corner {
+        Corner::TopLeft | Corner::BottomLeft => -px,
+        Corner::TopRight | Corner::BottomRight => px,
+    }
+}
+
+/// Horizontal pixel shift for the welcome slide-in at `hidden` in `0.0..=1.0`,
+/// where `1.0` starts just outside the screen edge and `0.0` is resting.
+pub fn puck_entry_offset_px(corner: Corner, dpi: u32, hidden: f32) -> i32 {
+    let max_shift_dip = PUCK_INSET_X_DIP + PUCK_SIZE_DIP;
+    let shift_dip = max_shift_dip * hidden.clamp(0.0, 1.0);
+    let px = dip_to_px(shift_dip, dpi);
+    match corner {
+        Corner::TopLeft | Corner::BottomLeft => -px,
+        Corner::TopRight | Corner::BottomRight => px,
+    }
+}
+
+/// Returns `rect` shifted horizontally by `dx_px`.
+pub fn offset_rect_x(rect: RECT, dx_px: i32) -> RECT {
+    RECT {
+        left: rect.left + dx_px,
+        top: rect.top,
+        right: rect.right + dx_px,
+        bottom: rect.bottom,
     }
 }
 
@@ -716,5 +751,19 @@ mod tests {
         // Degenerate entries fall back to the catalog angle.
         assert_eq!(aimed_wheel_start_deg(8, 0.0, 0.0, -90.0), -90.0);
         assert_eq!(aimed_wheel_start_deg(0, -205.0, 10.0, -90.0), -90.0);
+    }
+
+    #[test]
+    fn sliver_and_entry_offsets_leave_6px_edge_and_offscreen_start() {
+        let puck_br = puck_rect(Corner::BottomRight, WORK_96, 96);
+        let tucked_br = offset_rect_x(puck_br, puck_sliver_offset_px(Corner::BottomRight, 96, 1.0));
+        assert_eq!(WORK_96.right - tucked_br.left, 6);
+
+        let puck_bl = puck_rect(Corner::BottomLeft, WORK_96, 96);
+        let tucked_bl = offset_rect_x(puck_bl, puck_sliver_offset_px(Corner::BottomLeft, 96, 1.0));
+        assert_eq!(tucked_bl.right - WORK_96.left, 6);
+
+        let entry_br = offset_rect_x(puck_br, puck_entry_offset_px(Corner::BottomRight, 96, 1.0));
+        assert_eq!(entry_br.left, WORK_96.right);
     }
 }

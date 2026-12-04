@@ -27,6 +27,8 @@ use crate::overlay::window::{DropHandler, WheelUi};
 /// `IDropTarget` implementation shared by the puck and wheel HWNDs.
 #[implement(IDropTarget)]
 pub struct DropTarget {
+    /// Native window this `IDropTarget` is registered on (`puck`, `wheel`, or `catch`).
+    hwnd: isize,
     /// Shared wheel UI. `Rc<RefCell>` is sound because OLE delivers every
     /// `IDropTarget` callback on the STA thread that called `RegisterDragDrop`.
     ui: Rc<RefCell<WheelUi>>,
@@ -34,9 +36,13 @@ pub struct DropTarget {
 }
 
 impl DropTarget {
-    /// Creates a COM drop target that drives the shared wheel UI.
-    pub fn create(ui: Rc<RefCell<WheelUi>>, handler: Option<DropHandler>) -> IDropTarget {
-        let target: DropTarget = DropTarget { ui, handler };
+    /// Creates a COM drop target bound to `hwnd` that drives the shared wheel UI.
+    pub fn create(
+        hwnd: isize,
+        ui: Rc<RefCell<WheelUi>>,
+        handler: Option<DropHandler>,
+    ) -> IDropTarget {
+        let target: DropTarget = DropTarget { hwnd, ui, handler };
         target.into()
     }
 }
@@ -65,7 +71,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
             }
         };
 
-        if ui.drag_enter(paths, point_from(pt)) {
+        if ui.drag_enter_from(self.hwnd, paths, point_from(pt)) {
             unsafe { *pdweffect = DROPEFFECT_COPY };
         } else {
             unsafe { *pdweffect = DROPEFFECT_NONE };
@@ -97,7 +103,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
 
     fn DragLeave(&self) -> windows::core::Result<()> {
         if let Ok(mut ui) = self.ui.try_borrow_mut() {
-            ui.drag_leave();
+            ui.drag_leave_from(self.hwnd);
         }
         Ok(())
     }
@@ -233,6 +239,7 @@ mod tests {
         // signature that `Overlay` uses.
         fn assert_ctor(
             _: fn(
+                isize,
                 std::rc::Rc<std::cell::RefCell<crate::overlay::window::WheelUi>>,
                 Option<crate::overlay::window::DropHandler>,
             ) -> windows::Win32::System::Ole::IDropTarget,

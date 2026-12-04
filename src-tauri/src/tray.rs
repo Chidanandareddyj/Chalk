@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Wry, include_image};
+use tauri::{AppHandle, Emitter, Manager, Wry, include_image};
 #[cfg(windows)]
 use windows::Win32::Foundation::{HWND, POINT};
 #[cfg(windows)]
@@ -228,7 +228,7 @@ pub fn set_hide(app: &AppHandle, hidden: bool) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    {
+    let saved = {
         let Ok(mut current) = state.settings.lock() else {
             return;
         };
@@ -238,8 +238,10 @@ pub fn set_hide(app: &AppHandle, hidden: bool) {
             eprintln!("chalk: couldn't save hide_puck: {error}");
             return;
         }
-        *current = next;
-    }
+        *current = next.clone();
+        next
+    };
+    let _ = app.emit("ui://settings", &saved);
     apply_puck_visibility(app, state.inner());
 }
 

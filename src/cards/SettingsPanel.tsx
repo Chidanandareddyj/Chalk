@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { dismiss } from "../lib/ipc";
+import { dismiss, onUiSettings } from "../lib/ipc";
 import type { SettingsPayload } from "../window";
 
 type Corner = SettingsPayload["corner"];
@@ -39,8 +39,15 @@ export function SettingsPanel() {
     void readShortcutStatus().then((status) => {
       if (active) setShortcutStatus(status);
     });
+    const unlistenSettings = onUiSettings((updated) => {
+      if (active) {
+        setSettings(updated);
+        setShortcutDraft(updated.toggle_shortcut);
+      }
+    });
     return () => {
       active = false;
+      void unlistenSettings.then((unlisten) => unlisten());
     };
   }, []);
 
