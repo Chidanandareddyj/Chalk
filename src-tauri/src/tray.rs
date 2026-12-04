@@ -67,7 +67,7 @@ pub fn open_settings(app: &AppHandle) {
     let settings = state
         .settings
         .lock()
-        .map(|settings| *settings)
+        .map(|settings| settings.clone())
         .unwrap_or_default();
     state.jobs.open_settings(settings);
 }

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DRAFT, UNTESTED. Fill the three values from Partner Center > Product management > Product identity.
+     Build on Windows: makeappx pack /d <folder with chalk.exe, binaries, resources, Assets> /p Chalk.msix
+     Do not use this for a release before the WACK run and a real-PC test. -->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+         IgnorableNamespaces="uap rescap desktop">
+  <Identity Name="REPLACE_WITH_Package/Identity/Name" Publisher="REPLACE_WITH_Package/Identity/Publisher" Version="0.1.0.0" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>Chalk</DisplayName>
+    <PublisherDisplayName>Chidananda Reddy Jonnala</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources><Resource Language="en-us" /></Resources>
+  <Applications>
+    <Application Id="Chalk" Executable="chalk.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Chalk" Description="Drop a file on a corner puck to convert it."
+        BackgroundColor="#1A2421" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <desktop:Extension Category="windows.startupTask" Executable="chalk.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="ChalkStartup" Enabled="false" DisplayName="Chalk" />
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

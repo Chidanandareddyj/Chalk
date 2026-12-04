@@ -6,15 +6,24 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::geometry::Corner;
+use crate::ux_timing::GLOBAL_SHORTCUT;
 
 const APP_DIR: &str = "Chalk";
 const SETTINGS_FILE: &str = "settings.json";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub corner: Corner,
     pub start_with_windows: bool,
+    /// True once the welcome sequence has run at least once.
+    pub first_run_done: bool,
+    /// Whether the puck auto-hides into the screen edge when idle.
+    pub auto_hide_idle: bool,
+    /// Whether the puck is hidden (tucked into the edge).
+    pub hide_puck: bool,
+    /// The global shortcut that toggles the puck shown/hidden.
+    pub toggle_shortcut: String,
 }
 
 impl Default for Settings {
@@ -22,6 +31,10 @@ impl Default for Settings {
         Self {
             corner: Corner::BottomRight,
             start_with_windows: true,
+            first_run_done: false,
+            auto_hide_idle: true,
+            hide_puck: false,
+            toggle_shortcut: GLOBAL_SHORTCUT.to_string(),
         }
     }
 }
@@ -175,6 +188,7 @@ mod tests {
         let value = Settings {
             corner: Corner::TopLeft,
             start_with_windows: false,
+            ..Settings::default()
         };
         save_to(&path, &value).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
@@ -203,5 +217,13 @@ mod tests {
             super::quoted_exe(std::path::Path::new(r"C:\Program Files\Chalk\chalk.exe")),
             r#""C:\Program Files\Chalk\chalk.exe""#
         );
+    }
+    #[test]
+    fn default_settings_have_first_run_and_hide_puck_flags() {
+        let s = Settings::default();
+        assert!(!s.first_run_done);
+        assert!(s.auto_hide_idle);
+        assert!(!s.hide_puck);
+        assert_eq!(s.toggle_shortcut, "Control+Alt+C");
     }
 }
