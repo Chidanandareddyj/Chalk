@@ -6,6 +6,7 @@
 pub mod drop_target;
 pub mod fonts;
 pub mod hit;
+pub mod motion;
 pub mod paint;
 pub mod thumb;
 pub mod window;

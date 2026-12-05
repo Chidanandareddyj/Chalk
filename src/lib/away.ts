@@ -1,5 +1,6 @@
 /** How long the hint card stays up before it hides itself. */
 export const HINT_MS = 4000;
+export const WELCOME_MS = 12000;
 
 /**
  * Focus can bounce around right after the card opens (the tray or the
@@ -14,5 +15,5 @@ export function shouldDismissOnBlur(shownAt: number, now: number): boolean {
 
 /** Surfaces that close on Esc and on click-away. */
 export function closesOnAway(surface: string | undefined): boolean {
-  return surface === "hint" || surface === "settings";
+  return surface === "hint" || surface === "welcome" || surface === "settings";
 }

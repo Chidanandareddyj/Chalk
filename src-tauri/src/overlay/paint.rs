@@ -44,6 +44,7 @@ use crate::geometry::{
     PUCK_SIZE_DIP, WHEEL_GAP_DEG, WHEEL_R0_DIP, WHEEL_R1_ACTIVE_DIP, WHEEL_R1_DIP,
 };
 use crate::overlay::fonts::PrivateFonts;
+use crate::ux_timing::{TILE_STAGGER_MS, WHEEL_COLLAPSE_MS, WHEEL_DROP_PULSE_MS, WHEEL_OPEN_MS};
 
 /// Visual state of the corner puck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,8 @@ pub enum PuckState {
     Idle,
     Live,
     Error,
+    /// Tucked into the screen edge so the 6 px sliver highlights yellow.
+    Sliver,
 }
 
 const SLATE: D2D1_COLOR_F = rgb(0x1A, 0x24, 0x21, 1.0);
@@ -200,6 +203,81 @@ pub struct WheelPaint<'a> {
     pub hover: Option<usize>,
     pub start_deg: f32,
     pub caption: &'a str,
+    /// Milliseconds since the open/close animation started; `None` when the
+    /// wheel is settled (animations disabled or finished).
+    pub anim_ms: Option<f32>,
+    /// True while the wheel is collapsing after a drop or cancel.
+    pub closing: bool,
+    /// Tile index to pulse on Drop before collapsing; `None` on cancel/hover.
+    pub drop_pulse: Option<usize>,
+}
+
+/// Hub/caption fade-in window on open, in ms.
+const CHROME_FADE_MS: f32 = 120.0;
+
+/// `color` with its alpha multiplied by `factor` (clamped to 0..=1).
+fn faded(color: D2D1_COLOR_F, factor: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        a: (color.a * factor.clamp(0.0, 1.0)).clamp(0.0, 1.0),
+        ..color
+    }
+}
+
+/// Open-animation progress for tile `i`: 0..=1 with a smoothstep ease.
+/// Keeps a smooth per-tile fan-out (~64 ms) while ensuring all `n` tiles reach
+/// 1.0 inside `WHEEL_OPEN_MS` (160 ms).
+fn tile_open_progress(anim_ms: f32, i: usize, n: usize) -> f32 {
+    let total = WHEEL_OPEN_MS as f32;
+    let tile_dur = (total * 0.42).max(1.0);
+    let max_stagger = if n > 1 {
+        ((total - tile_dur) / (n - 1) as f32).clamp(1.0, TILE_STAGGER_MS)
+    } else {
+        0.0
+    };
+    let raw = ((anim_ms - i as f32 * max_stagger) / tile_dur).clamp(0.0, 1.0);
+    raw * raw * (3.0 - 2.0 * raw)
+}
+
+/// `(scale, alpha)` for one tile this frame. Open fans tiles out from 0.85
+/// scale / 0 opacity; close pulses `drop_pulse` briefly then collapses over
+/// `WHEEL_COLLAPSE_MS`.
+fn tile_anim(
+    anim_ms: Option<f32>,
+    closing: bool,
+    drop_pulse: Option<usize>,
+    i: usize,
+    n: usize,
+) -> (f32, f32) {
+    match anim_ms {
+        None => (1.0, 1.0),
+        Some(t) if closing => {
+            if drop_pulse == Some(i) && t < WHEEL_DROP_PULSE_MS {
+                let pulse = (t / WHEEL_DROP_PULSE_MS * std::f32::consts::PI).sin();
+                return (1.0 + 0.06 * pulse, 1.0);
+            }
+            let collapse_start = if drop_pulse.is_some() {
+                WHEEL_DROP_PULSE_MS * 0.45
+            } else {
+                0.0
+            };
+            let span = (WHEEL_COLLAPSE_MS as f32 - collapse_start).max(1.0);
+            let p = 1.0 - ((t - collapse_start) / span).clamp(0.0, 1.0);
+            (0.85 + 0.15 * p, p)
+        }
+        Some(t) => {
+            let p = tile_open_progress(t, i, n);
+            (0.85 + 0.15 * p, p)
+        }
+    }
+}
+
+/// Global fade for the hub, caption and shadow during animations.
+fn chrome_alpha(anim_ms: Option<f32>, closing: bool) -> f32 {
+    match anim_ms {
+        None => 1.0,
+        Some(t) if closing => 1.0 - (t / WHEEL_COLLAPSE_MS as f32).clamp(0.0, 1.0),
+        Some(t) => (t / CHROME_FADE_MS).clamp(0.0, 1.0),
+    }
 }
 
 /// Reusable Direct2D resources for painting native overlay windows on the UI thread.
@@ -322,6 +400,26 @@ impl D2DPainter {
                 thumb,
                 label,
             )
+        })
+    }
+
+    /// Fills the whole window with a single colour. Used for the invisible
+    /// drag catch zone, which must have alpha > 0 to receive OLE drops.
+    pub fn paint_flat(
+        &self,
+        hwnd: HWND,
+        win_rect: RECT,
+        dpi: u32,
+        color: D2D1_COLOR_F,
+    ) -> windows::core::Result<()> {
+        let w_dip = px_to_dip(win_rect.right - win_rect.left, dpi);
+        let h_dip = px_to_dip(win_rect.bottom - win_rect.top, dpi);
+        self.render_layered(hwnd, win_rect, dpi, |rt| {
+            unsafe {
+                let brush = rt.CreateSolidColorBrush(&color, None)?;
+                rt.FillRectangle(&rect_f(0.0, 0.0, w_dip, h_dip), &brush);
+            }
+            Ok(())
         })
     }
 
@@ -513,7 +611,7 @@ pub fn paint_puck(
             &shadow_brush,
         );
 
-        // 2. Optional live/error ring outside the puck circle.
+        // 2. Optional live/error/sliver ring outside the puck circle.
         match state {
             PuckState::Idle => {}
             PuckState::Live => {
@@ -526,6 +624,19 @@ pub fn paint_puck(
                     },
                     &ring_brush,
                     3.0,
+                    None,
+                );
+            }
+            PuckState::Sliver => {
+                let ring_brush = rt.CreateSolidColorBrush(&YELLOW, None)?;
+                rt.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: pt2!(cx, cy),
+                        radiusX: radius + 0.5,
+                        radiusY: radius + 0.5,
+                    },
+                    &ring_brush,
+                    2.5,
                     None,
                 );
             }
@@ -589,13 +700,14 @@ pub fn paint_puck(
         rt.DrawEllipse(&body_ellipse, &border_brush, 1.0, None);
 
         // 6. 8-dash Chalk mark (viewBox 32x32 scaled to 36x36 DIP, from src-ref/d2.py).
-        paint_mark(rt, factory, round_cap, cx, cy, 36.0)?;
+        paint_mark(rt, factory, round_cap, cx, cy, 36.0, 1.0)?;
     }
 
     Ok(())
 }
 
 /// Draws the 8-dash Chalk mark centered at `(cx, cy)` scaled to `size_dip` (36 DIP on the puck).
+/// `opacity` multiplies every dash alpha (used by the wheel fan-in).
 pub fn paint_mark(
     rt: &ID2D1RenderTarget,
     factory: &ID2D1Factory,
@@ -603,13 +715,14 @@ pub fn paint_mark(
     cx: f32,
     cy: f32,
     size_dip: f32,
+    opacity: f32,
 ) -> windows::core::Result<()> {
     let scale = size_dip / 32.0;
     let mark_r = 11.5 * scale;
 
     unsafe {
-        let chalk_brush = rt.CreateSolidColorBrush(&CHALK, None)?;
-        let yellow_brush = rt.CreateSolidColorBrush(&YELLOW, None)?;
+        let chalk_brush = rt.CreateSolidColorBrush(&faded(CHALK, opacity), None)?;
+        let yellow_brush = rt.CreateSolidColorBrush(&faded(YELLOW, opacity), None)?;
 
         for k in 0..8 {
             let center_deg = -90.0 + 45.0 * (k as f32);
@@ -678,10 +791,11 @@ fn paint_wheel(
 ) -> windows::core::Result<()> {
     let n = wheel.tiles.len().max(1);
     let sweep = 360.0 / n as f32;
+    let chrome = chrome_alpha(wheel.anim_ms, wheel.closing);
 
     unsafe {
         // Soft shadow disk behind the ring (d2.py `feDropShadow dy=10 stdDeviation=12`).
-        paint_wheel_shadow(rt, cx, cy)?;
+        paint_wheel_shadow(rt, cx, cy, chrome)?;
 
         for (i, tile) in wheel.tiles.iter().enumerate() {
             let active = wheel.hover == Some(i);
@@ -703,10 +817,21 @@ fn paint_wheel(
                 center_deg + half,
             )?;
 
-            let fill = solid(rt, if active { YELLOW } else { BOARD })?;
+            let (scale, alpha) = tile_anim(wheel.anim_ms, wheel.closing, wheel.drop_pulse, i, n);
+            // Scale each tile about its own radial midpoint while it fans out.
+            if (scale - 1.0).abs() > 0.001 {
+                let (tx, ty) = polar(cx, cy, (WHEEL_R0_DIP + WHEEL_R1_DIP) / 2.0, center_deg);
+                rt.SetTransform(&Matrix3x2::scale_around(
+                    scale,
+                    scale,
+                    Vector2 { X: tx, Y: ty },
+                ));
+            }
+
+            let fill = solid(rt, faded(if active { YELLOW } else { BOARD }, alpha))?;
             rt.FillGeometry(&geo, &fill, None);
 
-            let stroke = solid(rt, if active { YELLOW } else { LINE })?;
+            let stroke = solid(rt, faded(if active { YELLOW } else { LINE }, alpha))?;
             rt.DrawGeometry(&geo, &stroke, 1.5, None);
 
             // Dashed chalk guide near the outer edge on resting tiles.
@@ -719,7 +844,8 @@ fn paint_wheel(
                     center_deg - (sweep / 2.0 - 5.0),
                     center_deg + (sweep / 2.0 - 5.0),
                 )?;
-                let dash_brush = rt.CreateSolidColorBrush(&rgb(0xEE, 0xE9, 0xDA, 0.28), None)?;
+                let dash_brush =
+                    rt.CreateSolidColorBrush(&faded(rgb(0xEE, 0xE9, 0xDA, 0.28), alpha), None)?;
                 rt.DrawGeometry(&arc, &dash_brush, 1.2, tile_dash);
             }
 
@@ -747,8 +873,8 @@ fn paint_wheel(
                     D2D1_COLOR_F { a: 0.32, ..c }
                 }
             };
-            let label_color = fade(if active { SLATE } else { CHALK });
-            let sub_color = fade(if active { SLATE } else { MUTED });
+            let label_color = faded(fade(if active { SLATE } else { CHALK }), alpha);
+            let sub_color = faded(fade(if active { SLATE } else { MUTED }), alpha);
 
             draw_text_rect(
                 rt,
@@ -770,6 +896,10 @@ fn paint_wheel(
                 sub_color,
                 1.0,
             )?;
+
+            if (scale - 1.0).abs() > 0.001 {
+                rt.SetTransform(&Matrix3x2::identity());
+            }
         }
 
         // Hub: slate disc, 1px border, dashed inner ring, 8-dash mark.
@@ -779,13 +909,14 @@ fn paint_wheel(
             radiusX: hub_r,
             radiusY: hub_r,
         };
-        let hub_brush = solid(rt, SLATE)?;
+        let hub_brush = solid(rt, faded(SLATE, chrome))?;
         rt.FillEllipse(&hub, &hub_brush);
-        let border = solid(rt, PUCK_BORDER)?;
+        let border = solid(rt, faded(PUCK_BORDER, chrome))?;
         rt.DrawEllipse(&hub, &border, 1.0, None);
 
         let ring_r = WHEEL_R0_DIP - 26.0;
-        let ring_brush = rt.CreateSolidColorBrush(&rgb(0xEE, 0xE9, 0xDA, 0.45), None)?;
+        let ring_brush =
+            rt.CreateSolidColorBrush(&faded(rgb(0xEE, 0xE9, 0xDA, 0.45), chrome), None)?;
         rt.DrawEllipse(
             &D2D1_ELLIPSE {
                 point: pt2!(cx, cy),
@@ -797,7 +928,7 @@ fn paint_wheel(
             hub_dash,
         );
 
-        paint_mark(rt, factory, round_cap, cx, cy, 60.0)?;
+        paint_mark(rt, factory, round_cap, cx, cy, 60.0, chrome)?;
 
         // Caption: Fraunces italic 21 yellow + hand-drawn underline.
         let caption_top = cy - WHEEL_R1_DIP - 64.0;
@@ -807,39 +938,44 @@ fn paint_wheel(
             wheel.caption,
             &text.caption_fraunces_21,
             rect_f(cx - 240.0, caption_top, cx + 240.0, caption_top + 28.0),
-            YELLOW,
+            faded(YELLOW, chrome),
             0.0,
         )?;
 
-        paint_underline(rt, factory, round_cap, cx, cy)?;
+        paint_underline(rt, factory, round_cap, cx, cy, chrome)?;
     }
 
     Ok(())
 }
 
-fn paint_wheel_shadow(rt: &ID2D1RenderTarget, cx: f32, cy: f32) -> windows::core::Result<()> {
+fn paint_wheel_shadow(
+    rt: &ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    alpha: f32,
+) -> windows::core::Result<()> {
     unsafe {
         let radius = WHEEL_R1_DIP + 30.0;
         let stops = [
             D2D1_GRADIENT_STOP {
                 position: 0.0,
-                color: rgb(0, 0, 0, 0.5),
+                color: faded(rgb(0, 0, 0, 0.5), alpha),
             },
             D2D1_GRADIENT_STOP {
                 position: 0.72,
-                color: rgb(0, 0, 0, 0.46),
+                color: faded(rgb(0, 0, 0, 0.46), alpha),
             },
             D2D1_GRADIENT_STOP {
                 position: 0.86,
-                color: rgb(0, 0, 0, 0.22),
+                color: faded(rgb(0, 0, 0, 0.22), alpha),
             },
             D2D1_GRADIENT_STOP {
                 position: 0.95,
-                color: rgb(0, 0, 0, 0.06),
+                color: faded(rgb(0, 0, 0, 0.06), alpha),
             },
             D2D1_GRADIENT_STOP {
                 position: 1.0,
-                color: rgb(0, 0, 0, 0.0),
+                color: faded(rgb(0, 0, 0, 0.0), alpha),
             },
         ];
         let coll =
@@ -872,6 +1008,7 @@ fn paint_underline(
     round_cap: &ID2D1StrokeStyle,
     cx: f32,
     cy: f32,
+    alpha: f32,
 ) -> windows::core::Result<()> {
     unsafe {
         let top = cy - WHEEL_R1_DIP - 30.0;
@@ -891,7 +1028,7 @@ fn paint_underline(
         sink.EndFigure(D2D1_FIGURE_END_OPEN);
         sink.Close()?;
 
-        let brush = rt.CreateSolidColorBrush(&rgb(0xF4, 0xD3, 0x5E, 0.8), None)?;
+        let brush = rt.CreateSolidColorBrush(&faded(rgb(0xF4, 0xD3, 0x5E, 0.8), alpha), None)?;
         rt.DrawGeometry(&path, &brush, 2.0, round_cap);
     }
     Ok(())

@@ -8,8 +8,11 @@ mod ipc;
 mod job;
 mod overlay;
 mod settings;
+mod shortcuts;
 mod tray;
+mod ux_timing;
 mod webprint;
+mod welcome;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

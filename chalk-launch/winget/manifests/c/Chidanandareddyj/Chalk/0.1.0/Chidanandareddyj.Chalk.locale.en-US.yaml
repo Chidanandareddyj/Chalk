@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
+
+PackageIdentifier: Chidanandareddyj.Chalk
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: Chidananda Reddy Jonnala
+PublisherUrl: https://github.com/Chidanandareddyj
+PublisherSupportUrl: https://github.com/Chidanandareddyj/Chalk/issues
+PackageName: Chalk
+PackageUrl: https://github.com/Chidanandareddyj/Chalk
+License: MIT
+LicenseUrl: https://github.com/Chidanandareddyj/Chalk/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Chalk contributors
+ShortDescription: Drop a file on a corner puck to convert, shrink or read it. Works offline.
+Description: |-
+  Chalk is a small Windows tray app. A round puck sits in a corner of the screen.
+  Drag a file from Explorer onto the puck, drop it on a tile, and Chalk writes a new
+  file next to the original. The original is never changed.
+  Chalk works with photos, video, audio, PDF and Word (.docx) files. It runs on the PC.
+  It has no account and it does not upload files.
+Moniker: chalk
+Tags:
+- audio-converter
+- compress
+- converter
+- file-converter
+- image-converter
+- ocr
+- offline
+- pdf
+- tray
+- utility
+- video-converter
+ReleaseNotes: |-
+  First pre-release. Photo, video, audio, PDF and Word actions. A More panel with search.
+  Undo. A hint card on tray or puck click. Pause and Resume in the tray menu.
+  The installer is not code-signed.
+ReleaseNotesUrl: https://github.com/Chidanandareddyj/Chalk/releases/tag/v0.1.0
+ManifestType: defaultLocale
+ManifestVersion: 1.12.0

@@ -1,17 +1,17 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { dismiss } from "../lib/ipc";
+import { dismiss, onUiSettings } from "../lib/ipc";
+import type { SettingsPayload } from "../window";
 
-type Corner = "top_left" | "top_right" | "bottom_left" | "bottom_right";
+type Corner = SettingsPayload["corner"];
 
-type Settings = {
-  corner: Corner;
-  start_with_windows: boolean;
-};
-
-const DEFAULT_SETTINGS: Settings = {
+const DEFAULT_SETTINGS: SettingsPayload = {
   corner: "bottom_right",
   start_with_windows: true,
+  first_run_done: false,
+  auto_hide_idle: true,
+  hide_puck: false,
+  toggle_shortcut: "Control+Alt+C",
 };
 
 const CORNERS: { id: Corner; label: string }[] = [
@@ -23,35 +23,81 @@ const CORNERS: { id: Corner; label: string }[] = [
 
 export function SettingsPanel() {
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [shortcutDraft, setShortcutDraft] = useState(DEFAULT_SETTINGS.toggle_shortcut);
+  const [shortcutStatus, setShortcutStatus] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    void invoke<Settings>("get_settings")
+    void invoke<SettingsPayload>("get_settings")
       .then((value) => {
-        if (active) setSettings(value);
+        if (active) {
+          setSettings(value);
+          setShortcutDraft(value.toggle_shortcut);
+        }
       })
       .catch((error: unknown) => console.error("Couldn't load settings", error));
+    void readShortcutStatus().then((status) => {
+      if (active) setShortcutStatus(status);
+    });
+    const unlistenSettings = onUiSettings((updated) => {
+      if (active) {
+        setSettings(updated);
+        setShortcutDraft(updated.toggle_shortcut);
+      }
+    });
     return () => {
       active = false;
+      void unlistenSettings.then((unlisten) => unlisten());
     };
   }, []);
 
-  const pickCorner = async (corner: Corner) => {
+  const saveSettings = async (next: SettingsPayload, message: string) => {
     try {
-      const updated = await invoke<Settings>("pick_corner", { corner });
-      setSettings(updated);
+      return await invoke<SettingsPayload>("set_settings", { settings: next });
     } catch (error) {
-      console.error("Couldn't change the puck corner", error);
+      console.error(message, error);
+      return null;
     }
   };
 
-  const toggleStartWithWindows = async () => {
-    const next = { ...settings, start_with_windows: !settings.start_with_windows };
-    try {
-      const updated = await invoke<Settings>("set_settings", { settings: next });
+  const pickCorner = async (corner: Corner) => {
+    const updated = await invoke<SettingsPayload>("pick_corner", { corner }).catch(
+      (error: unknown) => {
+        console.error("Couldn't change the puck corner", error);
+        return null;
+      },
+    );
+    if (updated) setSettings(updated);
+  };
+
+  const toggleSetting = async (
+    key: "start_with_windows" | "auto_hide_idle" | "hide_puck",
+  ) => {
+    const updated = await saveSettings(
+      { ...settings, [key]: !settings[key] },
+      `Couldn't update ${key}`,
+    );
+    if (updated) setSettings(updated);
+  };
+
+  const saveShortcut = async (shortcut: string) => {
+    if (shortcut === settings.toggle_shortcut) return;
+    const updated = await invoke<SettingsPayload>("set_settings", {
+      settings: { ...settings, toggle_shortcut: shortcut },
+    }).catch((error: unknown) => {
+      setShortcutStatus(
+        typeof error === "string" && error.trim()
+          ? error
+          : error instanceof Error && error.message
+            ? error.message
+            : "Couldn't update the toggle shortcut.",
+      );
+      return null;
+    });
+    if (updated) {
       setSettings(updated);
-    } catch (error) {
-      console.error("Couldn't update Start with Windows", error);
+      setShortcutDraft(updated.toggle_shortcut);
+      setShortcutStatus(await readShortcutStatus());
     }
   };
 
@@ -107,10 +153,49 @@ export function SettingsPanel() {
           role="switch"
           aria-checked={settings.start_with_windows}
           aria-label="Start with Windows"
-          onClick={() => void toggleStartWithWindows()}
+          onClick={() => void toggleSetting("start_with_windows")}
         >
           <span />
         </button>
+      </div>
+
+      <SettingsToggle
+        title="Auto-hide when idle"
+        note="Tucks the puck into the edge when you're not using it."
+        checked={settings.auto_hide_idle}
+        onChange={() => void toggleSetting("auto_hide_idle")}
+      />
+      <SettingsToggle
+        title="Hide puck"
+        note="Hide or show the puck with the shortcut below."
+        checked={settings.hide_puck}
+        onChange={() => void toggleSetting("hide_puck")}
+      />
+
+      <div className="settings-start settings-shortcut">
+        <div>
+          <label className="settings-row-title" htmlFor="toggle-shortcut">
+            Toggle shortcut
+          </label>
+          <div className="settings-row-note">Edit it or clear the field to disable it.</div>
+          <input
+            id="toggle-shortcut"
+            className="settings-shortcut-input"
+            type="text"
+            value={shortcutDraft}
+            placeholder="Disabled"
+            onChange={(event) => setShortcutDraft(event.currentTarget.value)}
+            onBlur={(event) => void saveShortcut(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+          />
+          {shortcutStatus && (
+            <div className="settings-shortcut-error" role="alert">
+              {shortcutStatus}
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="settings-locked">
@@ -129,6 +214,48 @@ export function SettingsPanel() {
       </footer>
     </section>
   );
+}
+
+function SettingsToggle({
+  title,
+  note,
+  checked,
+  onChange,
+}: {
+  title: string;
+  note: string;
+  checked: boolean;
+  onChange: () => void;
+}) {
+  return (
+    <div className="settings-start">
+      <div>
+        <div className="settings-row-title">{title}</div>
+        <div className="settings-row-note">{note}</div>
+      </div>
+      <button
+        className={`settings-toggle${checked ? " on" : ""}`}
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={title}
+        onClick={onChange}
+      >
+        <span />
+      </button>
+    </div>
+  );
+}
+
+async function readShortcutStatus(): Promise<string | null> {
+  try {
+    const status = await invoke<string | null>("get_shortcut_status");
+    return typeof status === "string" && status.trim() ? status : null;
+  } catch (error: unknown) {
+    if (error instanceof Error && error.message) return error.message;
+    if (typeof error === "string" && error.trim()) return error;
+    return "Couldn't check the toggle shortcut.";
+  }
 }
 
 function SlateMark() {

@@ -16,6 +16,7 @@ use windows::core::w;
 use crate::job::manager::JobManager;
 use crate::overlay::window::Overlay;
 use crate::settings::Settings;
+use crate::shortcuts::ShortcutState;
 use crate::tray;
 
 const MUTEX_NAME: windows::core::PCWSTR = w!("Local\\ChalkSingleInstance");
@@ -45,6 +46,8 @@ pub struct AppState {
     pub settings: Mutex<Settings>,
     /// Session-only Pause: the puck is hidden until Resume.
     pub paused: AtomicBool,
+    /// Global shortcut registration state and user-facing errors.
+    pub shortcut: ShortcutState,
 }
 
 pub fn run() {
@@ -65,6 +68,16 @@ pub fn run() {
     }
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        tray::toggle_hide(app);
+                    }
+                })
+                .build(),
+        )
         .invoke_handler(tauri::generate_handler![
             crate::ipc::cancel_job,
             crate::ipc::open_output,
@@ -82,11 +95,14 @@ pub fn run() {
             crate::ipc::set_settings,
             crate::ipc::open_settings_card,
             crate::ipc::set_paused,
+            crate::ipc::get_shortcut_status,
         ])
         .setup(move |app| {
             tray::create(app.handle())?;
             let hint_app = app.handle().clone();
             crate::overlay::window::set_puck_click_handler(move || tray::show_hint(&hint_app));
+            let menu_app = app.handle().clone();
+            crate::overlay::window::set_puck_menu_handler(move || tray::show_puck_menu(&menu_app));
 
             let jobs = JobManager::new(app.handle().clone(), settings.corner);
             let jobs_for_drop = jobs.clone();
@@ -107,7 +123,13 @@ pub fn run() {
                 jobs,
                 settings: Mutex::new(settings),
                 paused: AtomicBool::new(false),
+                shortcut: ShortcutState::default(),
             });
+
+            let state = app.state::<AppState>();
+            crate::shortcuts::sync(app.handle(), state.inner());
+            crate::tray::apply_puck_visibility(app.handle(), state.inner());
+            crate::welcome::maybe_run_welcome(app.handle(), state.inner());
             Ok(())
         })
         .build(tauri::generate_context!())
