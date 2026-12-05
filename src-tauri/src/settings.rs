@@ -93,6 +93,12 @@ pub fn apply_autostart(enabled: bool) -> Result<(), String> {
         unsafe {
             let mut key = HKEY::default();
             if enabled {
+                // A dev/`--debug` binary lives under `target\debug\…`; it
+                // must never claim the autostart slot. Only an installed
+                // release build writes the Run entry (pointing at itself).
+                if cfg!(debug_assertions) {
+                    return Ok(());
+                }
                 let status = RegCreateKeyExW(
                     HKEY_CURRENT_USER,
                     RUN_KEY,

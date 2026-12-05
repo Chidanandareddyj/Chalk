@@ -2147,6 +2147,14 @@ unsafe extern "system" fn puck_wnd_proc(
                 LRESULT(0)
             }
             WM_CHALK_SHOW_HINT => {
+                // Second launch: wake a puck tucked into the idle sliver so
+                // the running copy visibly responds instead of the new
+                // process appearing to do nothing.
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PuckInner;
+                if let Some(inner) = ptr.as_mut() {
+                    inner.motion.wake();
+                    inner.sync_motion_ui(hwnd);
+                }
                 fire_puck_click();
                 LRESULT(0)
             }

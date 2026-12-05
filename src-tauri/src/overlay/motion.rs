@@ -204,12 +204,26 @@ impl PuckMotion {
     }
 
     pub fn set_dragging(&mut self, dragging: bool) {
+        // Only the start of a drag resets the idle countdown. The 1 Hz
+        // auto-hide pump polls `set_dragging(false)` every tick; resetting
+        // there would hold the idle timer at zero and the puck would
+        // never tuck into the sliver.
+        if dragging && !self.dragging {
+            self.idle_elapsed_ms = 0;
+            self.welcome_hold_ms = 0;
+        }
         self.dragging = dragging;
-        self.idle_elapsed_ms = 0;
-        self.welcome_hold_ms = 0;
         if dragging {
             self.wake_to_shown();
         }
+    }
+
+    /// Wake a tucked puck (second launch asking for the hint card): reset
+    /// the idle countdown and slide back out to the resting corner.
+    pub fn wake(&mut self) {
+        self.idle_elapsed_ms = 0;
+        self.welcome_hold_ms = 0;
+        self.wake_to_shown();
     }
 
     pub fn start_welcome(&mut self) {
@@ -370,6 +384,32 @@ mod tests {
         assert!(!m.tick_anim(u32::from(PUCK_SLIDE_MS)));
         assert_eq!(m.phase(), MotionPhase::Shown);
         assert_eq!(m.tuck_factor(), 0.0);
+    }
+
+    #[test]
+    fn idle_pump_polling_not_dragging_still_tucks_and_wake_slides_out() {
+        // Mirrors `pump_auto_hide`: `set_dragging(false)` is polled every
+        // second tick before `tick_idle`. That poll must not restart the
+        // idle countdown, or the 8 s tuck could never fire.
+        let mut m = PuckMotion::new(true);
+        m.set_auto_hide(true);
+
+        for _ in 0..7 {
+            m.set_dragging(false);
+            assert!(!m.tick_idle(1000));
+        }
+        m.set_dragging(false);
+        assert!(m.tick_idle(1000)); // 8 s: tuck starts
+        assert!(matches!(m.phase(), MotionPhase::SlidingToSliver { .. }));
+
+        assert!(!m.tick_anim(u32::from(PUCK_SLIDE_MS)));
+        assert_eq!(m.phase(), MotionPhase::Sliver);
+
+        // A second launch (hint request) wakes the tucked puck back out.
+        m.wake();
+        assert!(matches!(m.phase(), MotionPhase::SlidingOut { .. }));
+        assert!(!m.tick_anim(u32::from(PUCK_SLIDE_MS)));
+        assert_eq!(m.phase(), MotionPhase::Shown);
     }
 
     #[test]
