@@ -1,8 +1,10 @@
+import { useCardAction } from "../lib/useCardAction";
 import type { ErrorPayload } from "../window";
 import { formatElapsed } from "../lib/format";
 import { dismiss, showInExplorer, tryAgain } from "../lib/ipc";
 
 export function ErrorCard({ job }: { job: ErrorPayload }) {
+  const { run, busy, problem } = useCardAction();
   return (
     <div className="card slatecard error-card">
       <div className="row-between">
@@ -16,14 +18,16 @@ export function ErrorCard({ job }: { job: ErrorPayload }) {
         <button
           type="button"
           className="ui btn-err-primary"
-          onClick={() => void tryAgain(job.jobId)}
+          disabled={busy}
+          onClick={() => run(() => tryAgain(job.jobId), "Couldn’t restart. Drop the file again.", true)}
         >
           Try again
         </button>
         <button
           type="button"
           className="ui btn-ghost"
-          onClick={() => void showInExplorer(job.originalPath)}
+          disabled={busy}
+          onClick={() => run(() => showInExplorer(job.originalPath), "Couldn’t show the file in Explorer.")}
         >
           Show file
         </button>
@@ -35,6 +39,7 @@ export function ErrorCard({ job }: { job: ErrorPayload }) {
           Dismiss
         </button>
       </div>
+      {problem && <div className="ask-problem" role="alert">{problem}</div>}
     </div>
   );
 }

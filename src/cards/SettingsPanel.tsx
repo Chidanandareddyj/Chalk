@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { dismiss, onUiSettings } from "../lib/ipc";
 import type { SettingsPayload } from "../window";
 
@@ -21,29 +21,27 @@ const CORNERS: { id: Corner; label: string }[] = [
   { id: "bottom_right", label: "Bottom right" },
 ];
 
-export function SettingsPanel() {
-  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
-  const [shortcutDraft, setShortcutDraft] = useState(DEFAULT_SETTINGS.toggle_shortcut);
+export function SettingsPanel({ initial }: { initial: SettingsPayload }) {
+  const [settings, setSettings] = useState({ ...DEFAULT_SETTINGS, ...initial });
+  const [shortcutDraft, setShortcutDraft] = useState(settings.toggle_shortcut);
   const [shortcutStatus, setShortcutStatus] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const current = useRef(settings);
+  const saves = useRef(Promise.resolve());
 
   useEffect(() => {
+    if (!isTauri()) return;
     let active = true;
-    void invoke<SettingsPayload>("get_settings")
-      .then((value) => {
-        if (active) {
-          setSettings(value);
-          setShortcutDraft(value.toggle_shortcut);
-        }
-      })
-      .catch((error: unknown) => console.error("Couldn't load settings", error));
     void readShortcutStatus().then((status) => {
       if (active) setShortcutStatus(status);
     });
     const unlistenSettings = onUiSettings((updated) => {
-      if (active) {
-        setSettings(updated);
+      if (!active) return;
+      if (updated.toggle_shortcut !== current.current.toggle_shortcut) {
         setShortcutDraft(updated.toggle_shortcut);
       }
+      current.current = updated;
+      setSettings(updated);
     });
     return () => {
       active = false;
@@ -51,55 +49,32 @@ export function SettingsPanel() {
     };
   }, []);
 
-  const saveSettings = async (next: SettingsPayload, message: string) => {
-    try {
-      return await invoke<SettingsPayload>("set_settings", { settings: next });
-    } catch (error) {
-      console.error(message, error);
-      return null;
-    }
-  };
-
-  const pickCorner = async (corner: Corner) => {
-    const updated = await invoke<SettingsPayload>("pick_corner", { corner }).catch(
-      (error: unknown) => {
-        console.error("Couldn't change the puck corner", error);
-        return null;
-      },
-    );
-    if (updated) setSettings(updated);
-  };
-
-  const toggleSetting = async (
-    key: "start_with_windows" | "auto_hide_idle" | "hide_puck",
-  ) => {
-    const updated = await saveSettings(
-      { ...settings, [key]: !settings[key] },
-      `Couldn't update ${key}`,
-    );
-    if (updated) setSettings(updated);
-  };
-
-  const saveShortcut = async (shortcut: string) => {
-    if (shortcut === settings.toggle_shortcut) return;
-    const updated = await invoke<SettingsPayload>("set_settings", {
-      settings: { ...settings, toggle_shortcut: shortcut },
-    }).catch((error: unknown) => {
-      setShortcutStatus(
-        typeof error === "string" && error.trim()
-          ? error
-          : error instanceof Error && error.message
-            ? error.message
-            : "Couldn't update the toggle shortcut.",
-      );
-      return null;
+  // A shortcut blur and a click on a switch can arrive in the same frame.
+  // Apply each edit to the last successful save, never to a stale render.
+  const save = (change: (value: SettingsPayload) => Partial<SettingsPayload>) => {
+    saves.current = saves.current.then(async () => {
+      const patch = change(current.current);
+      const next = { ...current.current, ...patch };
+      setProblem(null);
+      try {
+        const updated = isTauri()
+          ? await invoke<SettingsPayload>("set_settings", { settings: next })
+          : next;
+        current.current = updated;
+        setSettings(updated);
+        if ("toggle_shortcut" in patch) {
+          setShortcutStatus(isTauri() ? await readShortcutStatus() : null);
+        }
+      } catch (error) {
+        const message = typeof error === "string" ? error : "Couldn’t save settings. Try again.";
+        if ("toggle_shortcut" in patch) setShortcutStatus(message);
+        else setProblem(message);
+      }
     });
-    if (updated) {
-      setSettings(updated);
-      setShortcutDraft(updated.toggle_shortcut);
-      setShortcutStatus(await readShortcutStatus());
-    }
   };
+
+  const toggleSetting = (key: "start_with_windows" | "auto_hide_idle" | "hide_puck") =>
+    save((value) => ({ [key]: !value[key] }));
 
   return (
     <section className="card panel settings-panel" role="dialog" aria-label="Settings">
@@ -116,102 +91,100 @@ export function SettingsPanel() {
         </button>
       </header>
 
-      <div className="settings-label">Which corner</div>
-      <div className="settings-corners">
-        {CORNERS.map(({ id, label }) => (
-          <button
-            className={`corner-option${settings.corner === id ? " selected" : ""}`}
-            type="button"
-            aria-pressed={settings.corner === id}
-            key={id}
-            onClick={() => void pickCorner(id)}
-          >
-            <span className={`corner-screen ${id}`} aria-hidden="true">
-              <span className="corner-taskbar" />
-              <span className="corner-show-desktop" />
-              <span className="corner-puck" />
-              {settings.corner === id && <span className="corner-gap" />}
-            </span>
-            <span className="corner-label">{label}</span>
-          </button>
-        ))}
-      </div>
-
-      <p className="settings-note">
-        Bottom corners sit <strong>just above the taskbar</strong>, clear of the Show desktop
-        strip at the far right.
-      </p>
-
-      <div className="settings-start">
-        <div>
-          <div className="settings-row-title">Start with Windows</div>
-          <div className="settings-row-note">Rests in the corner when you sign in.</div>
+      {problem && <div className="ask-problem" role="alert">{problem}</div>}
+      <div className="settings-body">
+        <div className="settings-label">Which corner</div>
+        <div className="settings-corners">
+          {CORNERS.map(({ id, label }) => (
+            <button
+              className={`corner-option${settings.corner === id ? " selected" : ""}`}
+              type="button"
+              aria-pressed={settings.corner === id}
+              key={id}
+              onClick={() => save(() => ({ corner: id }))}
+            >
+              <span className={`corner-screen ${id}`} aria-hidden="true">
+                <span className="corner-taskbar" />
+                <span className="corner-show-desktop" />
+                <span className="corner-puck" />
+                {settings.corner === id && <span className="corner-gap" />}
+              </span>
+              <span className="corner-label">{label}</span>
+            </button>
+          ))}
         </div>
-        <button
-          className={`settings-toggle${settings.start_with_windows ? " on" : ""}`}
-          type="button"
-          role="switch"
-          aria-checked={settings.start_with_windows}
-          aria-label="Start with Windows"
-          onClick={() => void toggleSetting("start_with_windows")}
-        >
-          <span />
-        </button>
-      </div>
 
-      <SettingsToggle
-        title="Auto-hide when idle"
-        note="Tucks the puck into the edge when you're not using it."
-        checked={settings.auto_hide_idle}
-        onChange={() => void toggleSetting("auto_hide_idle")}
-      />
-      <SettingsToggle
-        title="Hide puck"
-        note="Hide or show the puck with the shortcut below."
-        checked={settings.hide_puck}
-        onChange={() => void toggleSetting("hide_puck")}
-      />
+        <p className="settings-note">
+          Bottom corners sit <strong>just above the taskbar</strong>, clear of the Show desktop
+          strip at the far right.
+        </p>
 
-      <div className="settings-start settings-shortcut">
-        <div>
-          <label className="settings-row-title" htmlFor="toggle-shortcut">
-            Toggle shortcut
-          </label>
-          <div className="settings-row-note">Edit it or clear the field to disable it.</div>
-          <input
-            id="toggle-shortcut"
-            className="settings-shortcut-input"
-            type="text"
-            value={shortcutDraft}
-            placeholder="Disabled"
-            onChange={(event) => setShortcutDraft(event.currentTarget.value)}
-            onBlur={(event) => void saveShortcut(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") event.currentTarget.blur();
-            }}
-          />
-          {shortcutStatus && (
-            <div className="settings-shortcut-error" role="alert">
-              {shortcutStatus}
-            </div>
-          )}
+        <SettingsToggle
+          title="Start with Windows"
+          note="Rests in the corner when you sign in."
+          checked={settings.start_with_windows}
+          onChange={() => toggleSetting("start_with_windows")}
+        />
+        <SettingsToggle
+          title="Auto-hide when idle"
+          note="Tucks the puck into the edge when you're not using it."
+          checked={settings.auto_hide_idle}
+          onChange={() => toggleSetting("auto_hide_idle")}
+        />
+        <SettingsToggle
+          title="Hide puck"
+          note="Hide or show the puck with the shortcut below."
+          checked={settings.hide_puck}
+          onChange={() => toggleSetting("hide_puck")}
+        />
+
+        <div className="settings-start settings-shortcut">
+          <div>
+            <label className="settings-row-title" htmlFor="toggle-shortcut">
+              Toggle shortcut
+            </label>
+            <div className="settings-row-note">Edit it or clear the field to disable it.</div>
+            <input
+              id="toggle-shortcut"
+              className="settings-shortcut-input"
+              type="text"
+              value={shortcutDraft}
+              placeholder="Disabled"
+              onChange={(event) => setShortcutDraft(event.currentTarget.value)}
+              onBlur={(event) => {
+                const shortcut = event.currentTarget.value.trim();
+                setShortcutDraft(shortcut);
+                if (shortcut !== current.current.toggle_shortcut || shortcutStatus) {
+                  save(() => ({ toggle_shortcut: shortcut }));
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
+            />
+            {shortcutStatus && (
+              <div className="settings-shortcut-error" role="alert">
+                {shortcutStatus}
+              </div>
+            )}
+          </div>
         </div>
-      </div>
 
-      <div className="settings-locked">
-        <p>
-          <span className="settings-locked-title">Open the wheel when a file reaches the corner</span>
-          <span className="settings-locked-note">This is how it works, so it stays on.</span>
-        </p>
-        <p>
-          <span className="settings-locked-title">Save new files next to the original</span>
-          <span className="settings-locked-note">Originals are never changed or moved.</span>
-        </p>
-      </div>
+        <div className="settings-locked">
+          <p>
+            <span className="settings-locked-title">Open the wheel when a file reaches the corner</span>
+            <span className="settings-locked-note">This is how it works, so it stays on.</span>
+          </p>
+          <p>
+            <span className="settings-locked-title">Save new files next to the original</span>
+            <span className="settings-locked-note">Originals are never changed or moved.</span>
+          </p>
+        </div>
 
-      <footer className="settings-privacy">
-        Everything runs on this PC. No account, and no files are uploaded.
-      </footer>
+        <footer className="settings-privacy">
+          Everything runs on this PC. No account, and no files are uploaded.
+        </footer>
+      </div>
     </section>
   );
 }
@@ -251,9 +224,7 @@ async function readShortcutStatus(): Promise<string | null> {
   try {
     const status = await invoke<string | null>("get_shortcut_status");
     return typeof status === "string" && status.trim() ? status : null;
-  } catch (error: unknown) {
-    if (error instanceof Error && error.message) return error.message;
-    if (typeof error === "string" && error.trim()) return error;
+  } catch {
     return "Couldn't check the toggle shortcut.";
   }
 }

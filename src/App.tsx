@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import "./tokens.css";
 import "./App.css";
 import type {
@@ -9,9 +9,10 @@ import type {
   ErrorPayload,
   ProgressPayload,
   Surface,
+  SettingsPayload,
   UiShowPayload,
 } from "./window";
-import { getCurrentCard, onUiHide, onUiProgress, onUiShow } from "./lib/ipc";
+import { dismiss, getCurrentCard, onUiHide, onUiProgress, onUiShow } from "./lib/ipc";
 import { ProgressCard } from "./cards/ProgressCard";
 import { DoneCard } from "./cards/DoneCard";
 import { ErrorCard } from "./cards/ErrorCard";
@@ -20,7 +21,7 @@ import { AskCard } from "./cards/AskCard";
 import { SettingsPanel } from "./cards/SettingsPanel";
 import { HintCard } from "./cards/HintCard";
 import { closesOnAway, shouldDismissOnBlur } from "./lib/away";
-import { dismiss } from "./lib/ipc";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 
 type CardState = {
   surface: Surface;
@@ -30,7 +31,7 @@ type CardState = {
 const DEMO_MORE: MorePayload = {
   title: "What should photo.png become?",
   meta: "PNG · 2.4 MB",
-  total: 17,
+  total: 19,
   hint: "Not it? Try “ico”, “webp” or “kb”.",
   groups: [
     {
@@ -65,6 +66,13 @@ const DEMO_MORE: MorePayload = {
       rows: [
         { id: "imageCompress", label: "Compress", desc: "Smaller, same format → photo-compressed.png", tag: "", mono: false, asks: false },
         { id: "imageResize", label: "Resize to exact size…", desc: "Width × height you type", tag: "", mono: false, asks: true },
+      ],
+    },
+    {
+      title: "Read the text",
+      rows: [
+        { id: "imageOcr", label: "Text", tag: "OCR", desc: "Read the text → photo.txt", mono: false, asks: false },
+        { id: "imageSearchablePdf", label: "Searchable PDF", tag: "", desc: "Photo with searchable text → photo-searchable.pdf", mono: false, asks: false },
       ],
     },
   ],
@@ -176,63 +184,54 @@ function demoState(): CardState | null {
 
 export default function App() {
   const [card, setCard] = useState<CardState | null>(() => demoState());
-  const [elapsedMs, setElapsedMs] = useState(0);
-  const jobIdRef = useRef<string | null>(null);
-  const stateTouchedRef = useRef(false);
+  const [panelId, setPanelId] = useState(0);
+  const [corner, setCorner] = useState<SettingsPayload["corner"]>("bottom_right");
 
   useEffect(() => {
-    const unlistenShow = onUiShow((p: UiShowPayload) => {
-      stateTouchedRef.current = true;
-      setCard({ surface: p.surface, payload: p.payload });
+    if (!isTauri()) return;
+    let active = true;
+    let touched = false;
+    const show = (p: UiShowPayload | null) => {
+      if (!active) return;
+      touched = true;
+      // Different folders can contain identically named files. Never carry
+      // a draft (especially a password) across two drops with the same title.
+      setPanelId((id) => id + 1);
+      setCard(p);
+    };
+    const listeners = [
+      onUiShow(show),
+      onUiHide(() => show(null)),
+      onUiProgress((progress) => {
+        if (!active) return;
+        // A delayed tick must never reopen a dismissed job or cover a form.
+        setCard((current) =>
+          current?.surface === "progress" &&
+          (current.payload as ProgressPayload).jobId === progress.jobId
+            ? { surface: "progress", payload: progress }
+            : current,
+        );
+      }),
+    ];
+    // Subscribe before reading the snapshot so a fast first job can't
+    // finish in a gap between starting WebView2 and listening for events.
+    void Promise.all(listeners).then(getCurrentCard).then((p) => {
+      if (p && !touched) show(p);
     });
-    const unlistenProgress = onUiProgress((p: ProgressPayload) => {
-      setCard((prev) => {
-        const prevJob =
-          prev?.surface === "progress" ? (prev.payload as ProgressPayload) : null;
-        const merged =
-          prevJob && prevJob.jobId === p.jobId ? { ...prevJob, ...p } : p;
-        return { surface: "progress", payload: merged };
-      });
-      stateTouchedRef.current = true;
-      setElapsedMs(p.elapsedMs);
-    });
-    const unlistenHide = onUiHide(() => {
-      stateTouchedRef.current = true;
-      setCard(null);
-    });
-    if (!new URLSearchParams(window.location.search).has("demo")) {
-      void getCurrentCard().then((p) => {
-        if (!p || stateTouchedRef.current) return;
-        setCard({ surface: p.surface, payload: p.payload });
-        if (p.surface === "progress") {
-          const prog = p.payload as ProgressPayload;
-          if (typeof prog.elapsedMs === "number") setElapsedMs(prog.elapsedMs);
-        }
-      }).catch(() => {});
-    }
     return () => {
-      void unlistenShow.then((f) => f());
-      void unlistenProgress.then((f) => f());
-      void unlistenHide.then((f) => f());
+      active = false;
+      for (const listener of listeners) void listener.then((stop) => stop());
     };
   }, []);
 
-  const progressPayload =
-    card?.surface === "progress" ? (card.payload as ProgressPayload) : null;
-  const jobId = progressPayload?.jobId ?? null;
-
   useEffect(() => {
-    if (jobId !== jobIdRef.current) {
-      jobIdRef.current = jobId;
-      if (progressPayload) setElapsedMs(progressPayload.elapsedMs);
-    }
-  }, [jobId, progressPayload]);
-
-  useEffect(() => {
-    if (!progressPayload) return;
-    const t = setInterval(() => setElapsedMs((e) => e + 500), 500);
-    return () => clearInterval(t);
-  }, [progressPayload !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!card?.surface || !isTauri()) return;
+    let active = true;
+    void invoke<SettingsPayload>("get_settings")
+      .then((settings) => { if (active) setCorner(settings.corner); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [card?.surface]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -264,30 +263,26 @@ export default function App() {
     };
   }, [awaySurface]);
 
-  const shownProgress =
-    card?.surface === "progress" && progressPayload
-      ? { ...progressPayload, elapsedMs }
-      : null;
-
+  const jobId = (card?.payload as { jobId?: string } | undefined)?.jobId;
   return (
-    <div className="app">
-      {shownProgress && <ProgressCard job={shownProgress} />}
-      {card?.surface === "done" && <DoneCard job={card.payload as DonePayload} />}
-      {card?.surface === "error" && <ErrorCard job={card.payload as ErrorPayload} />}
+    <div className={`app ${corner}`}>
+      {card?.surface === "progress" && <ProgressCard key={jobId} job={card.payload as ProgressPayload} />}
+      {card?.surface === "done" && <DoneCard key={jobId} job={card.payload as DonePayload} />}
+      {card?.surface === "error" && <ErrorCard key={jobId} job={card.payload as ErrorPayload} />}
       {card?.surface === "more" && (
         <MorePanel
-          key={(card.payload as MorePayload).title}
+          key={panelId}
           more={card.payload as MorePayload}
           initialQuery={new URLSearchParams(window.location.search).get("q") ?? ""}
         />
       )}
       {card?.surface === "ask" && (
         <AskCard
-          key={`${(card.payload as AskPayload).action}-${(card.payload as AskPayload).title}`}
+          key={panelId}
           ask={card.payload as AskPayload}
         />
       )}
-      {card?.surface === "settings" && <SettingsPanel />}
+      {card?.surface === "settings" && <SettingsPanel initial={card.payload as SettingsPayload} />}
       {(card?.surface === "hint" || card?.surface === "welcome") && (
         <HintCard hint={card.payload as HintPayload} />
       )}

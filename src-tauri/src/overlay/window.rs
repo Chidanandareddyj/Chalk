@@ -2282,7 +2282,6 @@ unsafe extern "system" fn puck_wnd_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
         CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, ReleaseDC, SRCCOPY,
@@ -2608,7 +2607,9 @@ mod tests {
         };
 
         let (width, height, rgba) = capture_screen_rect(rect).expect("capture screen region");
-        let out_dir = Path::new("..").join("screenshots");
+        let out_dir = std::env::var_os("CHALK_SHOT_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dir.clone());
         std::fs::create_dir_all(&out_dir).unwrap();
         let out = out_dir.join("phase-2-wheel.png");
         {

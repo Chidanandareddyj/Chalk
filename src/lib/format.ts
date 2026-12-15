@@ -8,15 +8,12 @@ export function formatElapsed(ms: number): string {
 
 /** Byte size as `2.4 MB` / `96 KB`. */
 export function formatBytes(bytes: number): string {
-  if (bytes < 1024) {
-    return `${bytes} B`;
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let value = bytes;
+  let unit = 0;
+  while (Math.round(value) >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
   }
-  if (bytes < 1024 * 1024) {
-    const kb = bytes / 1024;
-    const rounded = kb >= 100 ? Math.round(kb) : Math.round(kb * 10) / 10;
-    return `${rounded} KB`;
-  }
-  const mb = bytes / (1024 * 1024);
-  const rounded = mb >= 100 ? Math.round(mb) : Math.round(mb * 10) / 10;
-  return `${rounded} MB`;
+  return `${value >= 100 ? Math.round(value) : Math.round(value * 10) / 10} ${units[unit]}`;
 }

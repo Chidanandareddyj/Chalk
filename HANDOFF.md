@@ -1,6 +1,31 @@
 # Handoff
 
-## Current status
+## Card and file handling update on `polish-card-experience`
+
+Based on `main` at `6a5dd7d`. The older verification notes below describe earlier builds.
+
+- More filters the displayed catalog locally, including native keywords. Arrow navigation keeps the selected result in view. Enter respects focused buttons. Consecutive drops reset question fields, even if the filenames match.
+- The card window fits the monitor work area. The settings header and search controls stay visible while their contents scroll. Card copy and layout changes include supported types on the welcome card, inline failure messages, long filename tooltips, larger file units, and stable Copy feedback.
+- Settings writes run in order. Progress snapshots survive a slow first WebView load and can return after closing a panel. The worker no longer hides a cancellation warning during cleanup. Question submission reuses the file information collected off the UI thread.
+- Undo checks recorded file IDs before recycling any output, then rechecks each item. The Shell still acts by path, so a concurrent swap between the final check and the Shell operation is possible. The manager keeps one result for Undo or retry. Copy supplies the card window as clipboard owner and frees allocations on failure.
+- The wheel capture test now uses its own temporary directory unless `CHALK_SHOT_DIR` is set. The Linux verification script leaves tracked screenshots alone.
+
+### Verification
+
+The frontend build and all 12 Node tests passed on the original local implementation. Headless Chromium with a simulated Tauri bridge passed checks for rapid filtering and Enter, keyboard scrolling and Tab, custom units, repeated submissions, trim correction, clipboard feedback, rejected Undo, stale progress, long filenames, consecutive settings edits, and eight constrained window sizes. Browser captures are card fixtures only.
+
+The GitHub commits were reconstructed from the same base after the workspace became unavailable. The build and integration checks have not been repeated on the reconstructed commits. The Linux workspace could not finish downloading Rust dependencies. The temporary compiler then failed to start and the distribution server returned HTTP 502 during recovery. The native changes have not been compiled or run. No new installer was produced.
+
+### Next Windows checks
+
+Run `npm ci` and `npm run verify:windows` on Windows x64. Then test the per-user NSIS build as a regular user.
+
+1. Drop a photo onto the wheel from Explorer. Check the top and bottom corners at 100%, 150% and 200% scaling. Use More to select a size by keyboard.
+2. Try a long filename and two different files named the same. Check that an earlier password or size does not reappear. While encoding a video, open and close Settings and confirm progress and Cancel are accessible.
+3. Copy a single file and a batch into a temporary folder in Explorer. Verify Undo recycles only outputs. Rename an output and create a replacement with the previous name before trying Undo again. Check the replacement survives.
+4. Cancel a live encode and check for partial files. Verify the other outstanding desktop checks recorded below.
+
+## Earlier Windows verification history
 
 The final source branch is finish-phases-7-8. The app and NSIS package are installed per user at %LOCALAPPDATA%\Chalk. The FFmpeg DLL placement fix is installed, and the installed ffprobe now launches successfully. PR #2 remains open into main and must not be merged by this task: https://github.com/Chidanandareddyj/Chalk/pull/2.
 

@@ -5,8 +5,8 @@ const MB = 1_048_576;
 
 /** `1 MB` / `1.5 MB` / `300 KB` (1 KB = 1024 bytes). */
 export function sizeLabel(bytes: number): string {
-  if (bytes >= MB && (bytes * 10) % MB === 0) {
-    const tenths = (bytes * 10) / MB;
+  const tenths = Math.round((bytes * 10) / MB);
+  if (bytes >= MB && Math.round((tenths * MB) / 10) === bytes) {
     return tenths % 10 === 0
       ? `${tenths / 10} MB`
       : `${Math.floor(tenths / 10)}.${tenths % 10} MB`;
@@ -25,8 +25,8 @@ export function toBytes(value: string, unit: "kb" | "mb"): number | null {
   if (!/^\d+(\.\d+)?$/.test(v)) return null;
   const n = Number(v);
   if (!Number.isFinite(n) || n <= 0) return null;
-  if (unit === "kb") return Math.round(n) * 1024;
-  return Math.round((Math.round(n * 10) * MB) / 10);
+  const bytes = unit === "kb" ? Math.round(n) * 1024 : Math.round((Math.round(n * 10) * MB) / 10);
+  return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null;
 }
 
 /** `90`, `1:30`, `1:02:03`, `1:30.5` → milliseconds. */
@@ -37,17 +37,19 @@ export function parseClock(text: string): number | null {
   const parts = whole.split(":").map(Number);
   if (parts.slice(1).some((p) => p >= 60)) return null;
   const secs = parts.reduce((acc, p) => acc * 60 + p, 0);
-  return secs * 1000 + Number(frac.padEnd(3, "0") || "0");
+  const ms = secs * 1000 + Number(frac.padEnd(3, "0") || "0");
+  return Number.isSafeInteger(ms) ? ms : null;
 }
 
 /** `m:ss` or `h:mm:ss`. */
 export function formatClock(ms: number): string {
   const s = Math.floor(ms / 1000);
+  const fraction = (ms % 1000) ? "." + String(ms % 1000).padStart(3, "0").replace(/0+$/, "") : "";
   const two = (n: number) => String(n).padStart(2, "0");
   if (s >= 3600) {
-    return `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+    return `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}${fraction}`;
   }
-  return `${Math.floor(s / 60)}:${two(s % 60)}`;
+  return `${Math.floor(s / 60)}:${two(s % 60)}${fraction}`;
 }
 
 /** Fill `{size}`, `{w}`, `{h}` in an output-name pattern. */
