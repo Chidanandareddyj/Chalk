@@ -483,7 +483,12 @@ const fn size_row(id: ActionId, label: &'static str, what: &'static str) -> More
         tag: "",
         mono: true,
         asks: false,
-        keywords: "fit under size jpg",
+        keywords: match id {
+            ActionId::VideoFit10Mb | ActionId::VideoFit20Mb | ActionId::VideoFit25Mb => {
+                "fit under size mp4"
+            }
+            _ => "fit under size jpg",
+        },
         what,
     }
 }
@@ -752,7 +757,8 @@ pub fn more(kind: FileKind, paths: &[PathBuf]) -> MoreCatalog {
 
 /// Rows whose label, tag or keywords contain `q` (case-insensitive), in
 /// panel order. An empty query matches everything.
-pub fn search_more(cat: &MoreCatalog, q: &str) -> Vec<MoreRow> {
+#[cfg(test)]
+fn search_more(cat: &MoreCatalog, q: &str) -> Vec<MoreRow> {
     let q = q.trim().to_lowercase();
     cat.groups
         .iter()

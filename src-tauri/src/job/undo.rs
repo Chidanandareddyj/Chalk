@@ -1,4 +1,5 @@
-use std::path::{Path, PathBuf};
+use crate::engine::commit::{Committed, file_identity};
+use std::path::Path;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
@@ -46,11 +47,48 @@ pub fn recycle(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-pub fn undo_outputs(outputs: &[PathBuf]) -> Result<(), String> {
-    for path in outputs {
-        if path.exists() {
-            recycle(path).map_err(|e| format!("{}: {e}", path.display()))?;
+pub(crate) fn undo_outputs(outputs: &[Committed]) -> Result<(), String> {
+    if outputs.is_empty() {
+        return Err("No output to undo.".into());
+    }
+    // Check the entire batch before recycling any of it. Check each path
+    // again just before calling the Shell in case an earlier item took time.
+    let verify = |output: &Committed| {
+        if output.identity.is_none() || file_identity(&output.path) != output.identity {
+            return Err("An output was moved or replaced.".to_string());
         }
+        Ok(())
+    };
+    outputs.iter().try_for_each(verify)?;
+    for output in outputs {
+        verify(output)?;
+        recycle(&output.path)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::commit::JobCancellation;
+    use std::fs;
+
+    #[test]
+    fn undo_refuses_a_replacement_before_touching_any_of_the_batch() {
+        let dir = std::env::temp_dir().join(format!("chalk-undo-swap-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let job = JobCancellation::new();
+        let part = dir.join("new.part");
+        for name in ["one.jpg", "two.jpg"] {
+            fs::write(&part, b"created").unwrap();
+            job.commit_part_file(&part, &dir.join(name)).unwrap();
+        }
+        let second = dir.join("two.jpg");
+        fs::rename(&second, dir.join("moved.jpg")).unwrap();
+        fs::write(&second, b"replacement").unwrap();
+        assert!(undo_outputs(&job.committed_outputs()).is_err());
+        assert_eq!(fs::read(dir.join("one.jpg")).unwrap(), b"created");
+        assert_eq!(fs::read(&second).unwrap(), b"replacement");
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

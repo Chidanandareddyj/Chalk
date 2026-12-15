@@ -17,8 +17,18 @@ pub fn card_rect_px(
     let puck = puck_rect(corner, work, dpi);
     let pad = dip_to_px(shadow_pad_dip, dpi);
     let gap = dip_to_px(14.0, dpi);
-    let width = dip_to_px(card_w_dip, dpi);
-    let height = dip_to_px(card_h_dip, dpi);
+    // Keep the edge nearest the puck fixed. On small work areas or high
+    // display scaling the card body scrolls within the remaining space.
+    let space_x = match corner {
+        Corner::TopLeft | Corner::BottomLeft => work.right - puck.left,
+        _ => puck.right - work.left,
+    };
+    let space_y = match corner {
+        Corner::BottomLeft | Corner::BottomRight => puck.top - gap - work.top,
+        _ => work.bottom - puck.bottom - gap,
+    };
+    let width = dip_to_px(card_w_dip, dpi).min((space_x - pad).max(1));
+    let height = dip_to_px(card_h_dip, dpi).min((space_y - pad).max(1));
     let left = match corner {
         Corner::TopLeft | Corner::BottomLeft => puck.left,
         _ => puck.right - width,
@@ -107,6 +117,31 @@ mod tests {
         right: 1920,
         bottom: 1040,
     };
+    #[test]
+    fn small_scaled_desktops_keep_the_entire_window_in_the_work_area() {
+        let work = RECT {
+            left: 48,
+            top: 40,
+            right: 1072,
+            bottom: 720,
+        };
+        for dpi in [96, 120, 144, 192] {
+            for corner in [
+                Corner::TopLeft,
+                Corner::TopRight,
+                Corner::BottomLeft,
+                Corner::BottomRight,
+            ] {
+                let r = card_rect_px(corner, work, dpi, 560.0, 740.0, 16.0);
+                assert!(r.left >= work.left && r.right <= work.right);
+                assert!(r.top >= work.top && r.bottom <= work.bottom);
+                let puck = puck_rect(corner, work, dpi);
+                let visible_gap = dip_to_px(14.0, dpi) - dip_to_px(16.0, dpi);
+                assert!(r.top == puck.bottom + visible_gap || r.bottom == puck.top - visible_gap);
+            }
+        }
+    }
+
     #[test]
     fn visible_card_gap_and_alignment_at_96_and_144_dpi() {
         for dpi in [96, 144] {

@@ -1,6 +1,5 @@
-//! Job queue: one image (or future FFmpeg) job at a time. SPEC.md §9.1.
+//! Job queue: one conversion at a time. SPEC.md §9.1.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,7 +10,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
 use crate::catalog::{ActionId, FileKind};
-use crate::engine::commit::JobCancellation;
+use crate::engine::commit::{Committed, JobCancellation};
 use crate::engine::ffmpeg::JobHandle;
 use crate::engine::{EngineError, JobParams};
 use crate::geometry::Corner;
@@ -81,9 +80,10 @@ pub struct ErrorPayload {
 
 #[derive(Clone)]
 struct JobRecord {
+    id: String,
     action: ActionId,
     sources: Vec<PathBuf>,
-    outputs: Vec<PathBuf>,
+    outputs: Vec<Committed>,
 }
 
 struct Active {
@@ -98,29 +98,60 @@ struct Active {
 #[derive(Default)]
 struct ManagerState {
     active: Option<Active>,
-    history: HashMap<String, JobRecord>,
-    by_primary_output: HashMap<String, Vec<PathBuf>>,
+    // Only the current result has Undo/Retry controls. Don't retain a
+    // session-long history of the user's filenames.
+    last_job: Option<JobRecord>,
     current_card: Option<UiShowPayload>,
     /// Files waiting on the More panel or a question card.
-    pending: Option<Vec<PathBuf>>,
+    pending: Option<Pending>,
+    /// Latest progress while a temporary panel is covering the conversion.
+    progress: Option<UiShowPayload>,
+}
+
+struct Pending {
+    sources: Vec<PathBuf>,
+    action: ActionId,
+    facts: AskFacts,
 }
 
 impl ManagerState {
+    fn update_progress(&mut self, progress: &ProgressPayload) -> bool {
+        let Some(snapshot) = self.progress.as_mut() else {
+            return false;
+        };
+        if snapshot.payload["jobId"] != progress.job_id {
+            return false;
+        }
+        snapshot.payload = serde_json::to_value(progress).unwrap_or_default();
+        if let Some(card) = self.current_card.as_mut()
+            && card.surface == Surface::Progress
+        {
+            card.payload = snapshot.payload.clone();
+            return true;
+        }
+        false
+    }
+
     fn record_job(
         &mut self,
         id: String,
         action: ActionId,
         sources: Vec<PathBuf>,
-        outputs: Vec<PathBuf>,
+        outputs: Vec<Committed>,
     ) {
-        self.history.insert(
+        self.last_job = Some(JobRecord {
             id,
-            JobRecord {
-                action,
-                sources,
-                outputs,
-            },
-        );
+            action,
+            sources,
+            outputs,
+        });
+    }
+
+    fn job(&self, id: &str) -> Result<&JobRecord, String> {
+        self.last_job
+            .as_ref()
+            .filter(|job| job.id == id)
+            .ok_or_else(|| "This job is no longer available.".to_string())
     }
 }
 
@@ -248,7 +279,11 @@ impl JobManager {
                                 .unwrap_or_default();
                         let payload = ask_payload(action, &sources, &facts, in_more);
                         if let Ok(mut s) = card_state.lock() {
-                            s.pending = Some(sources);
+                            s.pending = Some(Pending {
+                                sources,
+                                action,
+                                facts,
+                            });
                         }
                         post_puck_state(puck, PuckState::Idle);
                         show(
@@ -384,14 +419,8 @@ impl JobManager {
     pub fn enqueue_drop(&self, outcome: DropOutcome) {
         let sources = outcome.paths;
         if outcome.action == ActionId::More {
-            if let Ok(mut state) = self.state.lock() {
-                state.pending = Some(sources.clone());
-            }
             let _ = self.card_tx.send(CardRequest::More { sources });
         } else if crate::catalog::needs_question(outcome.action) {
-            if let Ok(mut state) = self.state.lock() {
-                state.pending = Some(sources.clone());
-            }
             let _ = self.card_tx.send(CardRequest::Ask {
                 action: outcome.action,
                 sources,
@@ -410,29 +439,19 @@ impl JobManager {
         self.state.lock().ok()?.current_card.clone()
     }
 
-    fn pending_sources(&self) -> Result<Vec<PathBuf>, String> {
-        self.state
-            .lock()
-            .map_err(|e| e.to_string())?
+    fn pending_sources(&self, action: ActionId) -> Result<(Vec<PathBuf>, AskFacts), String> {
+        let state = self.state.lock().map_err(|e| e.to_string())?;
+        let pending = state
             .pending
-            .clone()
-            .ok_or_else(|| "Drop a file on the puck first.".to_string())
-    }
-
-    /// Search the More list for the files waiting on the panel.
-    pub fn search_more(&self, query: &str) -> Result<Vec<ActionId>, String> {
-        let sources = self.pending_sources()?;
-        let kind = crate::catalog::kind_of(&sources).ok_or("Unknown file type")?;
-        let cat = crate::catalog::more(kind, &sources);
-        Ok(crate::catalog::search_more(&cat, query)
-            .into_iter()
-            .map(|r| r.id)
-            .collect())
+            .as_ref()
+            .filter(|p| p.action == action)
+            .ok_or_else(|| "Drop a file on the puck first.".to_string())?;
+        Ok((pending.sources.clone(), pending.facts.clone()))
     }
 
     /// A chip or result row was picked in More.
     pub fn run_more_action(&self, action: ActionId) -> Result<(), String> {
-        let sources = self.pending_sources()?;
+        let (sources, _) = self.pending_sources(ActionId::More)?;
         let kind = crate::catalog::kind_of(&sources).ok_or("Unknown file type")?;
         let listed = crate::catalog::more(kind, &sources)
             .groups
@@ -456,7 +475,9 @@ impl JobManager {
                     sources,
                     params: JobParams::default(),
                 })
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            self.restore_progress();
+            Ok(())
         }
     }
 
@@ -466,8 +487,8 @@ impl JobManager {
         if !crate::catalog::needs_question(action) {
             return Err("That action doesn't ask anything.".into());
         }
-        let sources = self.pending_sources()?;
-        let facts = ask_facts(action, &sources);
+        // Reuse the duration/dimensions already read off the UI thread.
+        let (sources, facts) = self.pending_sources(action)?;
         let params = validate_answer(action, &params, &facts)?;
         self.tx
             .send(JobRequest::Run {
@@ -475,7 +496,9 @@ impl JobManager {
                 sources,
                 params,
             })
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        self.restore_progress();
+        Ok(())
     }
 
     pub fn cancel(&self, id: &str) {
@@ -483,9 +506,16 @@ impl JobManager {
             s.active
                 .as_ref()
                 .filter(|a| a.id == id)
-                .map(|a| (a.cancel.clone(), a.handle.clone()))
+                .map(|a| {
+                    (
+                        a.cancel.clone(),
+                        a.handle.clone(),
+                        a.sources.clone(),
+                        a.action,
+                    )
+                })
         });
-        let Some((cancel, handle)) = active else {
+        let Some((cancel, handle, sources, action)) = active else {
             return;
         };
 
@@ -503,12 +533,6 @@ impl JobManager {
         if !leftovers.is_empty() {
             // Cleanup could not remove something this job already saved. Say
             // so on the error card instead of hiding as if nothing was made.
-            let (sources, action) = self
-                .state
-                .lock()
-                .ok()
-                .and_then(|s| s.active.as_ref().map(|a| (a.sources.clone(), a.action)))
-                .unwrap_or((Vec::new(), ActionId::More));
             let first_name = sources.first().map(|p| display_name(p)).unwrap_or_default();
             let left = leftovers
                 .first()
@@ -530,7 +554,7 @@ impl JobManager {
                 original_path: leftovers[0].to_string_lossy().into_owned(),
             };
             if let Ok(mut s) = self.state.lock() {
-                s.record_job(id.to_string(), action, sources, leftovers.clone());
+                s.record_job(id.to_string(), action, sources, Vec::new());
             }
             post_puck_state(self.puck.load(Ordering::Relaxed), PuckState::Error);
             show(
@@ -545,9 +569,17 @@ impl JobManager {
             return;
         }
 
-        if let Ok(mut s) = self.state.lock()
-            && s.active.as_ref().is_some_and(|a| a.id == id)
-        {
+        if let Ok(mut s) = self.state.lock() {
+            if s.progress.as_ref().is_none_or(|p| p.payload["jobId"] != id) {
+                return;
+            }
+            s.progress = None;
+            if !matches!(
+                s.current_card.as_ref().map(|c| c.surface),
+                Some(Surface::Progress)
+            ) {
+                return;
+            }
             s.current_card = None;
         }
         let _ = self.app.emit("ui://hide", ());
@@ -555,10 +587,36 @@ impl JobManager {
         post_puck_state(self.puck.load(Ordering::Relaxed), PuckState::Idle);
     }
 
-    pub fn dismiss(&self, _app: &AppHandle) {
-        if let Ok(mut s) = self.state.lock() {
-            s.current_card = None;
+    /// Return to a running job when the user exits a panel or queues another conversion.
+    fn restore_progress(&self) -> bool {
+        let progress = self.state.lock().ok().and_then(|mut s| {
+            let surface = s.current_card.as_ref()?.surface;
+            if !matches!(surface, Surface::Ask | Surface::More | Surface::Settings) {
+                return None;
+            }
+            let progress = s.progress.clone()?;
             s.pending = None;
+            s.current_card = Some(progress.clone());
+            Some(progress)
+        });
+        if let Some(progress) = progress {
+            let _ = self.app.emit("ui://show", &progress);
+            crate::card_window::show_card(&self.app, self.current_corner(), 330.0, 200.0);
+            return true;
+        }
+        false
+    }
+
+    pub fn dismiss(&self, _app: &AppHandle) {
+        if self.restore_progress() {
+            return;
+        }
+        if let Ok(mut s) = self.state.lock() {
+            if s.progress.is_some() {
+                return;
+            }
+            s.pending = None;
+            s.current_card = None;
         }
         let _ = self.app.emit("ui://hide", ());
         crate::card_window::hide_card(&self.app);
@@ -570,9 +628,7 @@ impl JobManager {
             .state
             .lock()
             .map_err(|e| e.to_string())?
-            .history
-            .get(id)
-            .ok_or_else(|| "Unknown job".to_string())?
+            .job(id)?
             .outputs
             .clone();
         crate::job::undo::undo_outputs(&outputs)?;
@@ -585,7 +641,7 @@ impl JobManager {
     pub fn try_again(&self, id: &str) -> Result<(), String> {
         let (action, sources) = {
             let s = self.state.lock().map_err(|e| e.to_string())?;
-            let r = s.history.get(id).ok_or_else(|| "Unknown job".to_string())?;
+            let r = s.job(id)?;
             (r.action, r.sources.clone())
         };
         if crate::catalog::needs_question(action) {
@@ -611,7 +667,12 @@ impl JobManager {
         self.state
             .lock()
             .ok()
-            .and_then(|s| s.by_primary_output.get(primary).cloned())
+            .and_then(|s| {
+                let job = s.last_job.as_ref()?;
+                let outputs = &job.outputs;
+                (outputs.first()?.path.to_string_lossy() == primary)
+                    .then(|| outputs.iter().map(|output| output.path.clone()).collect())
+            })
             .unwrap_or_else(|| vec![PathBuf::from(primary)])
     }
 
@@ -738,6 +799,14 @@ fn welcome_decision(current: Option<Surface>) -> HintDecision {
 
 fn show(app: &AppHandle, state: &Arc<Mutex<ManagerState>>, payload: UiShowPayload) {
     if let Ok(mut s) = state.lock() {
+        if !matches!(payload.surface, Surface::Ask | Surface::More) {
+            s.pending = None;
+        }
+        match payload.surface {
+            Surface::Progress => s.progress = Some(payload.clone()),
+            Surface::Done | Surface::Error => s.progress = None,
+            _ => {}
+        }
         s.current_card = Some(payload.clone());
     }
     let _ = app.emit("ui://show", &payload);
@@ -749,14 +818,14 @@ fn emit_progress(app: &AppHandle, payload: &ProgressPayload) {
 
 /// Card sizes in DIP (the window adds its own shadow pad).
 const ASK_W: f32 = 340.0;
-const ASK_H: f32 = 250.0;
+const ASK_H: f32 = 292.0;
 const MORE_W: f32 = 440.0;
 const HINT_W: f32 = 300.0;
 const HINT_H: f32 = 124.0;
 const WELCOME_W: f32 = 320.0;
 const WELCOME_H: f32 = 168.0;
 const SETTINGS_W: f32 = 560.0;
-const SETTINGS_H: f32 = 480.0;
+const SETTINGS_H: f32 = 736.0;
 
 struct Job {
     id: String,
@@ -765,15 +834,6 @@ struct Job {
     params: JobParams,
     cancel: Arc<JobCancellation>,
     handle: Arc<Mutex<Option<JobHandle>>>,
-}
-
-fn hide_all(app: &AppHandle, state: &Arc<Mutex<ManagerState>>, puck: isize) {
-    if let Ok(mut s) = state.lock() {
-        s.current_card = None;
-    }
-    let _ = app.emit("ui://hide", ());
-    crate::card_window::hide_card(app);
-    post_puck_state(puck, PuckState::Idle);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -846,7 +906,6 @@ async fn execute_job(
         Ok(v) => v,
         Err(e) => {
             if !cancel.finish() {
-                hide_all(app, &state, puck);
                 return;
             }
             crate::engine::log_technical_error("job::output_plan", &e);
@@ -881,7 +940,6 @@ async fn execute_job(
             payload: serde_json::to_value(&progress).unwrap_or_default(),
         },
     );
-    emit_progress(app, &progress);
     crate::card_window::show_card(app, corner, 330.0, 200.0);
 
     let srcs = sources.clone();
@@ -890,6 +948,7 @@ async fn execute_job(
     let job_params = params.clone();
     let c = cancel.clone();
     let app_for_cb = app.clone();
+    let state_for_cb = state.clone();
     let id_for_cb = id.clone();
 
     let result = tokio::task::spawn_blocking(move || {
@@ -919,7 +978,14 @@ async fn execute_job(
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 n_files: n,
             };
-            emit_progress(&app_for_cb, &payload);
+            // A lazy WebView can miss early updates. Keep its startup snapshot
+            // current, without stealing focus from a newer card or job.
+            let visible = state_for_cb
+                .lock()
+                .is_ok_and(|mut state| state.update_progress(&payload));
+            if visible {
+                emit_progress(&app_for_cb, &payload);
+            }
         };
         crate::engine::run::run_job(
             action,
@@ -935,7 +1001,7 @@ async fn execute_job(
     .await;
 
     if !cancel.finish() {
-        hide_all(app, &state, puck);
+        // cancel() owns the final UI, including any cleanup warning.
         return;
     }
 
@@ -943,12 +1009,9 @@ async fn execute_job(
     match result {
         Ok(Ok(out)) => {
             let payload = done_payload(&id, action, &params, &sources, &out);
-            let primary = payload.primary_output_path.clone();
+            let outputs = cancel.committed_outputs();
             if let Ok(mut s) = state.lock() {
-                s.record_job(id.clone(), action, sources.clone(), out.outputs.clone());
-                if !primary.is_empty() {
-                    s.by_primary_output.insert(primary, out.outputs.clone());
-                }
+                s.record_job(id.clone(), action, sources, outputs);
             }
             post_puck_state(puck, PuckState::Idle);
             show(
@@ -963,7 +1026,6 @@ async fn execute_job(
         }
         Ok(Err(e)) => {
             if cancel.is_cancelled() {
-                hide_all(app, &state, puck);
                 return;
             }
             show_error(
@@ -1046,6 +1108,7 @@ pub struct MoreRowPayload {
     pub mono: bool,
     pub asks: bool,
     pub desc: String,
+    pub keywords: &'static str,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1129,6 +1192,7 @@ pub fn more_payload(kind: FileKind, sources: &[PathBuf]) -> MorePayload {
                         tag: r.tag.to_string(),
                         mono: r.mono,
                         asks: r.asks,
+                        keywords: r.keywords,
                         desc: crate::catalog::more_description(r, sources),
                     })
                     .collect(),
@@ -1173,7 +1237,11 @@ fn show_more(
     let payload = more_payload(kind, &sources);
     let height = more_height(&payload);
     if let Ok(mut s) = state.lock() {
-        s.pending = Some(sources);
+        s.pending = Some(Pending {
+            sources,
+            action: ActionId::More,
+            facts: AskFacts::default(),
+        });
     }
     show(
         app,
@@ -1567,6 +1635,35 @@ mod tests {
     use image::{ImageBuffer, Rgba};
 
     #[test]
+    fn progress_tracks_the_active_job_without_replacing_a_form() {
+        let mut state = ManagerState {
+            current_card: Some(UiShowPayload {
+                surface: Surface::Ask,
+                payload: serde_json::Value::Null,
+            }),
+            progress: Some(UiShowPayload {
+                surface: Surface::Progress,
+                payload: serde_json::json!({"jobId": "active"}),
+            }),
+            ..Default::default()
+        };
+        let mut tick = ProgressPayload {
+            job_id: "active".into(),
+            title: String::new(),
+            subtitle: String::new(),
+            percent: Some(45),
+            elapsed_ms: 500,
+            n_files: 1,
+        };
+        assert!(!state.update_progress(&tick));
+        assert_eq!(state.current_card.as_ref().unwrap().surface, Surface::Ask);
+        state.current_card = state.progress.clone();
+        assert_eq!(state.current_card.as_ref().unwrap().payload["percent"], 45);
+        tick.job_id = "old".into();
+        assert!(!state.update_progress(&tick));
+    }
+
+    #[test]
     fn hint_only_replaces_nothing_or_itself() {
         assert_eq!(hint_decision(None), HintDecision::Show);
         assert_eq!(hint_decision(Some(Surface::Hint)), HintDecision::Show);
@@ -1745,8 +1842,7 @@ mod tests {
             Vec::new(),
         );
         let retry = state
-            .history
-            .get("failed-job")
+            .job("failed-job")
             .expect("failed job is retryable");
         assert_eq!(retry.action, ActionId::ImageJpg);
         assert_eq!(retry.sources, sources);
@@ -1896,10 +1992,13 @@ mod tests {
         let before = fs::read(&src).unwrap();
 
         let output = dir.join("photo-100kb.jpg");
-        fs::write(&output, b"fake-jpeg-bytes").unwrap();
+        let job = crate::engine::commit::JobCancellation::new();
+        let part = dir.join("photo.part");
+        fs::write(&part, b"fake-jpeg-bytes").unwrap();
+        job.commit_part_file(&part, &output).unwrap();
         assert!(output.exists());
 
-        crate::job::undo::undo_outputs(std::slice::from_ref(&output)).unwrap();
+        crate::job::undo::undo_outputs(&job.committed_outputs()).unwrap();
 
         assert!(!output.exists(), "output should be recycled");
         assert_eq!(fs::read(&src).unwrap(), before, "original untouched");
