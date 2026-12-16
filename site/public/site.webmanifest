@@ -1,7 +1,7 @@
 {
   "name": "Chalk",
   "short_name": "Chalk",
-  "description": "A free, open-source Windows tray app. Drop a file on the corner puck, pick an action, and get a new file next to the original.",
+  "description": "A free Windows tray app. Drop a file on the corner puck, pick an action, and get a new file next to the original.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#1A2421",

@@ -1,7 +1,6 @@
 import "./sections.css";
 
 const REPO = "https://github.com/Chidanandareddyj/Chalk";
-const LICENSE = `${REPO}/blob/main/LICENSE`;
 const AUTHOR = "https://www.chidanandareddy.tech/";
 
 function UpArrow() {
@@ -41,15 +40,12 @@ export default function Footer() {
             <a href={REPO} target="_blank" rel="noreferrer">
               GitHub
             </a>
-            <a href={LICENSE} target="_blank" rel="noreferrer">
-              MIT license
-            </a>
             <a href="/privacy">Privacy</a>
           </nav>
         </div>
 
         <div className="footer-bottom">
-          <p className="footer-line">Free. Offline. Open source. For Windows 10 and 11.</p>
+          <p className="footer-line">Free. Offline. For Windows 10 and 11.</p>
           <a className="footer-top-link" href="#top">
             Back to top <UpArrow />
           </a>

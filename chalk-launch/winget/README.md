@@ -21,7 +21,7 @@ winget adds the silent switch (`/S`) by itself for `nullsoft` installers.
   `c373a24cef6bc0a55f53329db8724c36394d05b576c9d816c5e0703a43d85563`. It matches the hash written in the release notes. The file is a "Nullsoft Installer self-extracting archive" (PE32, checked with `file`).
 - **Schema check passed.** All three files validate against Microsoft's JSON schemas for 1.12.0 (`aka.ms/winget-manifest.*.1.12.0.schema.json`) with Python `jsonschema`.
 - **Not checked:** `wingetcreate` and `winget validate` only run on Windows, so they were not run. Run them on your PC before the PR (steps below).
-- **License:** `LICENSE` exists in the repo (MIT). It is on `main` and on `tray-hint-card`. The manifest uses `License: MIT` and links to `main`.
+- **License:** `LICENSE` exists in the repo (proprietary). It is on `main` and on `tray-hint-card`. The manifest uses `License: Proprietary` and links to `main`.
 
 ## Policy findings (winget-pkgs)
 

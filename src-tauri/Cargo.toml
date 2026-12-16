@@ -4,7 +4,7 @@ version = "0.1.2"
 description = "Chalk: a Windows corner file app"
 authors = ["you"]
 edition = "2024"
-license = "MIT"
+license = "LicenseRef-Proprietary"
 
 [lib]
 name = "chalk_lib"

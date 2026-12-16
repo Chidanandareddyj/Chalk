@@ -7,7 +7,7 @@ const FAQS: { question: string; answer: ReactNode }[] = [
   {
     question: "Is it free?",
     answer:
-      "Yes. Chalk is free and open source under the MIT license. There is no paid tier and no account.",
+      "Yes. Chalk is free. There is no paid tier and no account.",
   },
   {
     question: "Does it upload my files?",
