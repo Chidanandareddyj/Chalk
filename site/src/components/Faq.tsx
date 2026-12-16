@@ -1,8 +1,6 @@
 import type { ReactNode } from "react";
 import "./sections.css";
 
-const REPO = "https://github.com/Chidanandareddyj/Chalk";
-
 const FAQS: { question: string; answer: ReactNode }[] = [
   {
     question: "Is it free?",
@@ -39,16 +37,8 @@ const FAQS: { question: string; answer: ReactNode }[] = [
   },
   {
     question: "Why does Windows show a SmartScreen warning?",
-    answer: (
-      <>
-        The installer is not code-signed yet. Click More info, then Run anyway. Only download it
-        from the Chalk GitHub releases page (
-        <a href={`${REPO}/releases/latest`} target="_blank" rel="noreferrer">
-          github.com/Chidanandareddyj/Chalk/releases/latest
-        </a>
-        ).
-      </>
-    ),
+    answer:
+      "The installer is not code-signed yet. Click More info, then Run anyway. Only download it from the Chalk website.",
   },
 ];
 
@@ -79,8 +69,8 @@ export default function Faq() {
 
           <p className="faq-more">
             Something else?{" "}
-            <a href={`${REPO}/issues`} target="_blank" rel="noreferrer">
-              Open an issue on GitHub
+            <a href="https://www.chidanandareddy.tech/" target="_blank" rel="noreferrer">
+              Contact Chidananda Reddy Jonnala
             </a>
             .
           </p>

@@ -1,6 +1,5 @@
 import "./sections.css";
 
-const REPO = "https://github.com/Chidanandareddyj/Chalk";
 const AUTHOR = "https://www.chidanandareddy.tech/";
 
 function UpArrow() {
@@ -37,9 +36,6 @@ export default function Footer() {
           </div>
 
           <nav className="footer-links" aria-label="Footer">
-            <a href={REPO} target="_blank" rel="noreferrer">
-              GitHub
-            </a>
             <a href="/privacy">Privacy</a>
           </nav>
         </div>
