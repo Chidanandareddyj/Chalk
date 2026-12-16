@@ -44,10 +44,10 @@ impl std::fmt::Debug for JobParams {
 /// `1 MB` / `300 KB` for copy, from bytes (1 KB = 1024 bytes, as the tiles).
 pub fn size_label(bytes: u64) -> String {
     const MB: u64 = 1_048_576;
-    // Whole tenths of a MB only (1 MB, 1.5 MB); MB / 10 is not a whole
-    // number of bytes, so compare `bytes * 10` against MB.
-    if bytes >= MB && (bytes * 10).is_multiple_of(MB) {
-        let tenths = bytes * 10 / MB;
+    // Decimal targets such as 1.2 MB round to a whole byte. Only use
+    // the decimal label if it rounds back to this exact byte count.
+    let tenths = (u128::from(bytes) * 10 + u128::from(MB / 2)) / u128::from(MB);
+    if bytes >= MB && (tenths * u128::from(MB) + 5) / 10 == u128::from(bytes) {
         if tenths.is_multiple_of(10) {
             format!("{} MB", tenths / 10)
         } else {
@@ -181,6 +181,8 @@ mod tests {
         assert_eq!(size_label(1_048_576), "1 MB");
         assert_eq!(size_label(2 * 1_048_576), "2 MB");
         assert_eq!(size_label(25 * 1_048_576), "25 MB");
+        assert_eq!(size_suffix(1_258_291), "-1.2mb");
+        assert_eq!(size_label(1_258_292), "1229 KB");
         assert_eq!(size_label(1_572_864), "1.5 MB");
         assert_eq!(size_label(100 * 1024), "100 KB");
         assert_eq!(size_suffix(300 * 1024), "-300kb");

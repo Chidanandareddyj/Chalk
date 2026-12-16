@@ -47,3 +47,17 @@ test("fillMakes and highlight", () => {
   ]);
   assert.deepEqual(highlight("JPG", "zz"), [{ text: "JPG", mark: false }]);
 });
+
+test("decimal targets survive byte rounding in the output name", () => {
+  assert.equal(sizeSuffix(toBytes("1.2", "mb")!), "-1.2mb");
+  assert.equal(sizeLabel(1258292), "1229 KB");
+  assert.equal(toBytes("0.01", "kb"), null);
+  assert.equal(toBytes("9".repeat(200), "mb"), null);
+});
+
+test("trim preserves the full duration of short clips", () => {
+  for (const ms of [125, 1001, 192050, 3723650]) {
+    assert.equal(parseClock(formatClock(ms)), ms);
+  }
+  assert.equal(parseClock("9".repeat(200)), null);
+});

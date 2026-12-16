@@ -14,3 +14,9 @@ test("formatBytes", () => {
   assert.equal(formatBytes(98304), "96 KB");
   assert.equal(formatBytes(190464), "186 KB");
 });
+
+test("large conversions stay readable and rounding carries to the next unit", () => {
+  assert.equal(formatBytes(1024 ** 2 - 1), "1 MB");
+  assert.equal(formatBytes(1.5 * 1024 ** 3), "1.5 GB");
+  assert.equal(formatBytes(2 * 1024 ** 4), "2 TB");
+});

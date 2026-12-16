@@ -31,13 +31,14 @@ pub fn show_in_explorer(path: String, state: State<'_, AppState>) -> Result<(), 
 }
 
 #[tauri::command]
-pub fn copy_output(path: String, state: State<'_, AppState>) -> Result<(), String> {
+pub fn copy_output(
+    path: String,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     let outputs = state.jobs.outputs_for(&path);
-    if outputs.len() > 1 {
-        crate::job::shell::copy_files(&outputs)
-    } else {
-        crate::job::shell::copy_file(PathBuf::from(path).as_path())
-    }
+    let owner = window.hwnd().map_err(|e| e.to_string())?;
+    crate::job::shell::copy_files(windows::Win32::Foundation::HWND(owner.0), &outputs)
 }
 
 #[tauri::command]
@@ -59,15 +60,6 @@ pub fn try_again(job_id: String, state: State<'_, AppState>) -> Result<(), Strin
 #[tauri::command]
 pub fn get_current_card(state: State<'_, AppState>) -> Option<UiShowPayload> {
     state.jobs.current_card()
-}
-
-/// Action ids in More that match `query`, in panel order.
-#[tauri::command]
-pub fn search_more(
-    query: String,
-    state: State<'_, AppState>,
-) -> Result<Vec<crate::catalog::ActionId>, String> {
-    state.jobs.search_more(&query)
 }
 
 /// Run an action picked in More (or open its question).

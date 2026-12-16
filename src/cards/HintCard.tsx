@@ -29,7 +29,13 @@ export function HintCard({ hint }: { hint: HintPayload }) {
     <div
       className={`card slatecard hint-card${hint.welcome ? " welcome" : ""}`}
       onMouseEnter={stop}
-      onMouseLeave={start}
+      onMouseLeave={(event) => {
+        if (!event.currentTarget.matches(":focus-within")) start();
+      }}
+      onFocus={stop}
+      onBlur={(event) => {
+        if (!event.currentTarget.matches(":hover")) start();
+      }}
     >
       {!hint.welcome && (
         <>
@@ -39,15 +45,15 @@ export function HintCard({ hint }: { hint: HintPayload }) {
           <div className="ui title">
             {hint.paused ? "The puck is paused" : "Drop a file on the puck"}
           </div>
-          <div className="hint-note">Right-click the puck to hide or quit.</div>
+          {!hint.paused && <div className="hint-note">Right-click the puck to hide or quit.</div>}
         </>
       )}
       {hint.welcome && (
         <>
           <div className="ui title">
-            Chalk is running. Drag any file onto this corner to convert it.
+            Drag a photo, video, audio file, PDF or DOCX onto this corner to convert it.
           </div>
-          <div className="hint-note">Right-click the puck to hide or quit.</div>
+          {!hint.paused && <div className="hint-note">Right-click the puck to hide or quit.</div>}
         </>
       )}
       <div className="hint-actions">

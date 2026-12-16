@@ -17,7 +17,24 @@
   pointer-events: none;
 }
 
+.app.top_left,
+.app.top_right {
+  align-items: flex-start;
+}
+
+.app.top_left,
+.app.bottom_left {
+  justify-content: flex-start;
+}
+
 .card {
+  min-width: 0;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--muted) transparent;
   pointer-events: auto;
   border-radius: 14px;
 }
@@ -42,6 +59,50 @@
     transparent 0 27px,
     var(--paper-rule) 27px 28px
   );
+}
+
+/* Keep the window compact when Explorer supplies long paths. */
+.done-name,
+.done-source,
+.progress-card .subtitle,
+.more-title,
+.mrow .d {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card button:focus-visible {
+  outline: 2px solid var(--yellow);
+  outline-offset: 2px;
+}
+
+.papercard button:focus-visible {
+  outline-color: var(--pen);
+}
+
+.card button:disabled {
+  cursor: wait;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 100ms, border-color 100ms, color 100ms, opacity 100ms;
+}
+
+button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .card {
+    animation: appear 140ms ease-out;
+  }
+  @keyframes appear {
+    from { opacity: 0; transform: translateY(3px); }
+  }
 }
 
 /* Shared bits */
@@ -101,6 +162,7 @@
 }
 
 .bar {
+  width: 100%;
   display: block;
   margin: 14px 0 10px;
 }
@@ -125,11 +187,6 @@
 }
 
 /* Buttons */
-
-button {
-  font-family: inherit;
-  cursor: pointer;
-}
 
 .btn-ghost {
   height: 32px;
@@ -190,6 +247,7 @@ button {
 }
 
 .error-actions {
+  flex-wrap: wrap;
   display: flex;
   gap: 6px;
 }
@@ -226,6 +284,10 @@ button {
 .hint-card .title {
   font-size: 18px;
   margin: 3px 0 5px;
+}
+
+.hint-card.welcome {
+  width: 320px;
 }
 
 .hint-card.welcome .title {
@@ -322,6 +384,7 @@ button {
 }
 
 .done-sizes {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -364,7 +427,8 @@ button {
 
 .pill {
   height: 34px;
-  padding: 0 14px;
+  padding: 0 11px;
+  justify-content: center;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
@@ -384,10 +448,25 @@ button {
 }
 
 .pill:hover {
-  filter: brightness(0.97);
+  border-color: var(--pen);
+}
+
+.pill-primary:hover {
+  filter: brightness(1.25);
+}
+
+.pill.copy {
+  min-width: 69px;
+}
+
+.done-problem {
+  margin-top: 9px;
+  font-size: 13px;
+  font-weight: 700;
 }
 
 .done-actions {
+  justify-content: space-between;
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
@@ -409,6 +488,40 @@ button {
 
 .ask-card:not(.in-more) {
   width: 340px;
+}
+
+.more-panel {
+  display: flex;
+  flex-direction: column;
+  height: min(540px, 100%);
+}
+
+.more-panel > :not(.more-list) {
+  flex: none;
+}
+
+.more-list,
+.settings-body {
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  padding: 0 4px 4px;
+  margin-inline: -4px;
+}
+
+.more-list {
+  flex: 1;
+  scroll-padding: 5px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .more-head {
@@ -524,8 +637,18 @@ button {
 }
 
 .ch:hover,
-.ch.on {
+.ch.on,
+.corner-option:hover {
   border-color: var(--yellow);
+}
+
+.ch.on {
+  color: var(--slate);
+  background: var(--yellow);
+}
+
+.ch.on small {
+  color: inherit;
 }
 
 .ch.dashed {
@@ -543,12 +666,22 @@ button {
   margin-left: 7px;
 }
 
-.more-results {
-  max-height: max(120px, calc(100vh - 300px));
-  overflow-y: auto;
+.mrow > :first-child {
+  min-width: 0;
+}
+
+.mrow .kbd {
+  flex: none;
+}
+
+.mrow .d {
+  margin-top: 2px;
 }
 
 .mrow {
+  width: 100%;
+  text-align: left;
+  color: inherit;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -715,8 +848,6 @@ button {
 .settings-panel {
   width: 560px;
   min-height: 0;
-  max-height: calc(100vh - 32px);
-  overflow-y: auto;
   padding: 20px 22px 18px;
   border-radius: 16px;
   display: flex;
@@ -803,6 +934,7 @@ button {
 .corner-screen {
   position: relative;
   display: block;
+  max-width: 100%;
   width: 100px;
   height: 62px;
   margin: 0 auto 6px;
@@ -985,7 +1117,7 @@ button {
   margin: 0;
   padding: 12px 0;
   border-top: 1.5px dashed var(--line);
-  opacity: 0.72;
+  opacity: 0.9;
 }
 
 .settings-locked-title,
@@ -1012,8 +1144,26 @@ button {
   font-size: 13px;
 }
 
+@media (max-width: 480px) {
+  .settings-corners {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-height: 670px) {
+  .settings-start,
+  .settings-locked p {
+    padding-block: 8px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .settings-toggle span {
+  .settings-toggle span,
+  button {
     transition: none;
+  }
+
+  .bar-indet {
+    animation: none;
   }
 }

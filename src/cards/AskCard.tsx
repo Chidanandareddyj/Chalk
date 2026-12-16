@@ -38,6 +38,7 @@ export function AskCard({ ask }: { ask: AskPayload }) {
         const s = parseClock(start);
         const e = parseClock(end);
         if (s === null || e === null) return "Use times like 0:30 or 1:05:00.";
+        if (e <= s) return "The end has to be after the start.";
         return { startMs: s, endMs: e };
       }
       case "size":
@@ -48,6 +49,7 @@ export function AskCard({ ask }: { ask: AskPayload }) {
         if (!Number.isInteger(wn) || !Number.isInteger(hn) || wn < 1 || hn < 1) {
           return "Type a width and a height in pixels.";
         }
+        if (wn > 16384 || hn > 16384) return "Use 1 to 16384 pixels.";
         return { width: wn, height: hn };
       }
     }
@@ -63,18 +65,19 @@ export function AskCard({ ask }: { ask: AskPayload }) {
     setBusy(true);
     setProblem(null);
     submitQuestion(ask.action, a)
-      .catch((e) => setProblem(String(e)))
-      .finally(() => {
+      .then(() => setPassword(""))
+      .catch((e) => {
+        setProblem(typeof e === "string" ? e : "Couldn’t start. Try again.");
         setBusy(false);
-        setPassword("");
       });
   };
 
   const onKey = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === "Escape") {
       e.preventDefault();
       void dismiss();
-    } else if (e.key === "Enter") {
+    } else if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
       e.preventDefault();
       submit();
     }
@@ -83,10 +86,11 @@ export function AskCard({ ask }: { ask: AskPayload }) {
   return (
     <div
       className={`card panel ask-card ui${ask.inMore ? " in-more" : ""}`}
+      onChange={() => setProblem(null)}
       onKeyDown={onKey}
     >
       <div className="more-head">
-        <span className="more-title">{ask.title}</span>
+        <span className="more-title" title={ask.title}>{ask.title}</span>
         <button
           type="button"
           className="more-close"
@@ -158,7 +162,7 @@ export function AskCard({ ask }: { ask: AskPayload }) {
                 role="radio"
                 aria-checked={unit === u}
                 className={`ch mono${unit === u ? " on" : ""}`}
-                onClick={() => setUnit(u)}
+                onClick={() => { setProblem(null); setUnit(u); }}
               >
                 {u.toUpperCase()}
               </button>
@@ -193,9 +197,9 @@ export function AskCard({ ask }: { ask: AskPayload }) {
         </div>
       )}
 
-      {problem && <div className="ask-problem">{problem}</div>}
+      {problem && <div className="ask-problem" role="alert">{problem}</div>}
 
-      <div className="fr ask-makes">makes {makes}</div>
+      <div className="fr ask-makes" title={makes}>makes {makes}</div>
 
       <div className="more-foot">
         <span>Esc to close</span>

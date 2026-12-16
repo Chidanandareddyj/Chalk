@@ -56,6 +56,7 @@ export type MoreRow = {
   id: ActionId;
   label: string;
   tag: string;
+  keywords?: string;
   mono: boolean;
   asks: boolean;
   desc: string;

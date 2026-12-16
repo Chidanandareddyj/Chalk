@@ -50,10 +50,6 @@ export function tryAgain(jobId: string) {
   return invoke("try_again", { jobId });
 }
 
-export function searchMore(query: string) {
-  return invoke<ActionId[]>("search_more", { query });
-}
-
 export function runMoreAction(action: ActionId) {
   return invoke("run_more_action", { action });
 }

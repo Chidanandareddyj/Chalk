@@ -32,9 +32,9 @@ pub struct FileIdentity {
 }
 
 #[derive(Debug, Clone)]
-struct Committed {
-    path: PathBuf,
-    identity: Option<FileIdentity>,
+pub(crate) struct Committed {
+    pub path: PathBuf,
+    pub identity: Option<FileIdentity>,
 }
 
 struct JobControlState {
@@ -129,6 +129,14 @@ impl JobCancellation {
             JobPhase::Completed => true,
             JobPhase::Cancelled => false,
         }
+    }
+
+    /// Preserve the original file IDs for Undo, even if a path is reused later.
+    pub(crate) fn committed_outputs(&self) -> Vec<Committed> {
+        self.state
+            .lock()
+            .map(|s| s.committed.clone())
+            .unwrap_or_default()
     }
 
     /// Outputs committed so far, in commit order.

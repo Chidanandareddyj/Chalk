@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::{HANDLE, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
@@ -149,13 +149,14 @@ fn try_select_with_shell(paths: &[PathBuf]) -> bool {
         result
     }
 }
-pub fn copy_file(path: &Path) -> Result<(), String> {
-    copy_files(&[path.to_path_buf()])
-}
-pub fn copy_files(paths: &[PathBuf]) -> Result<(), String> {
+pub fn copy_files(owner: HWND, paths: &[PathBuf]) -> Result<(), String> {
+    if paths.iter().any(|p| !p.is_file()) {
+        return Err("A file is no longer available.".into());
+    }
     let bytes = build_hdrop_bytes(paths)?;
     unsafe {
-        OpenClipboard(Some(HWND::default())).map_err(|e| format!("OpenClipboard: {e}"))?;
+        // EmptyClipboard with a null owner can make SetClipboardData fail.
+        OpenClipboard(Some(owner)).map_err(|e| format!("OpenClipboard: {e}"))?;
         struct Close;
         impl Drop for Close {
             fn drop(&mut self) {
@@ -165,17 +166,22 @@ pub fn copy_files(paths: &[PathBuf]) -> Result<(), String> {
             }
         }
         let _close = Close;
-        EmptyClipboard().map_err(|e| format!("EmptyClipboard: {e}"))?;
         let mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len())
             .map_err(|e| format!("GlobalAlloc: {e}"))?;
         let ptr = GlobalLock(mem);
         if ptr.is_null() {
+            let _ = GlobalFree(Some(mem));
             return Err("GlobalLock failed".into());
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
         let _ = GlobalUnlock(mem);
-        if let Err(e) = SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(mem.0))) {
-            return Err(format!("SetClipboardData: {e}"));
+        // Prepare all data before clearing the clipboard. Ownership of
+        // the allocation transfers to Windows only on success.
+        if let Err(e) =
+            EmptyClipboard().and_then(|_| SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(mem.0))))
+        {
+            let _ = GlobalFree(Some(mem));
+            return Err(e.to_string());
         }
     }
     Ok(())
