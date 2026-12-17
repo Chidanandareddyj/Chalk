@@ -1,8 +1,5 @@
 import "./sections.css";
 
-const REPO = "https://github.com/Chidanandareddyj/Chalk";
-const LICENSE = `${REPO}/blob/main/LICENSE`;
-
 const FACTS = [
   {
     statement: "Runs on your PC.",
@@ -42,18 +39,7 @@ export default function PrivateByDesign() {
         </ul>
 
         <div className="private-strip">
-          <span className="private-license">MIT</span>
-          <p>
-            Chalk is free and open source under the{" "}
-            <a href={LICENSE} target="_blank" rel="noreferrer">
-              MIT license
-            </a>
-            . The code is on{" "}
-            <a href={REPO} target="_blank" rel="noreferrer">
-              GitHub
-            </a>
-            .
-          </p>
+          <p>Chalk is free to use. No account is required.</p>
         </div>
       </div>
     </section>

@@ -2,7 +2,7 @@
 
 Last updated: 3 December 2026
 
-Chalk is a free, open-source Windows app made by Chidananda Reddy Jonnala.
+Chalk is a free Windows app made by Chidananda Reddy Jonnala.
 
 ## The short version
 

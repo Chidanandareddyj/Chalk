@@ -99,7 +99,7 @@ GOOD TO KNOW
 - Drop files of one kind at a time, for example all photos. A mix of kinds does not open the wheel.
 - Some actions are hidden on PCs that cannot do them.
 
-Chalk is free and open source (MIT license). Source code and help: https://github.com/Chidanandareddyj/Chalk
+Chalk is free. Help: https://github.com/Chidanandareddyj/Chalk/issues
 ------ END ------
 
 ## 4. What's new in this version (up to 1,500 chars)
@@ -127,7 +127,7 @@ Chalk is free and open source (MIT license). Source code and help: https://githu
 15. Drop several files of one kind at once. Chalk does them one by one.  _( 67 chars )_
 16. Choose the corner: top left, top right, bottom left or bottom right.  _( 68 chars )_
 17. Start with Windows is optional. Pause the puck from the tray menu.  _( 66 chars )_
-18. Free and open source under the MIT license.  _( 43 chars )_
+18. Free to use. No account required.  _( 38 chars )_
 
 ## 6. Keywords / search terms (up to 7, each up to 40 chars, max 21 unique words)
 
@@ -196,27 +196,19 @@ How the screenshots were made: the cards (progress, done, More, Settings, hint) 
 | Applicable license terms (required, up to 10,000) | Paste the text below. 1489 chars. |
 
 ------ START LICENSE TERMS ------
-MIT License
+Copyright (c) 2026 Chidananda Reddy Jonnala
 
-Copyright (c) 2026 Chalk contributors
+All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Chalk is proprietary software. The source code is not open source.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+No permission is granted to copy, modify, merge, publish, distribute, sublicense, or sell copies of this software or its source code, except with prior written permission from the copyright holder.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+You may install and use an official copy of the Chalk application.
+
+This license does not change the licenses of third-party components bundled with Chalk.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 Third-party software
 Chalk includes FFmpeg (LGPL build, from BtbN FFmpeg-Builds), run as a separate program next to Chalk. FFmpeg is licensed under the GNU Lesser General Public License. Its licence text is installed with Chalk (licenses\FFMPEG-LICENSE.txt). Source for FFmpeg: https://ffmpeg.org/download.html

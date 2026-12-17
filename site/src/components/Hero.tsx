@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-const REPO = "https://github.com/Chidanandareddyj/Chalk";
-const RELEASE = `${REPO}/releases/latest`;
+const INSTALLER = "/download/Chalk_0.1.2_x64-setup.exe";
 
 function DownloadIcon() {
   return (
@@ -138,17 +137,12 @@ export default function Hero() {
           <p className="hero-facts">
             <span>Free.</span>
             <span>Offline.</span>
-            <span>Open source.</span>
             <span>For Windows 10 and 11.</span>
           </p>
           <div className="hero-actions">
-            <a className="btn btn--primary hero-cta" href={RELEASE} target="_blank" rel="noreferrer">
+            <a className="btn btn--primary hero-cta" href={INSTALLER} download>
               <DownloadIcon />
               Download for Windows
-            </a>
-            <a className="text-link" href={REPO} target="_blank" rel="noreferrer">
-              View source
-              <span aria-hidden="true">↗</span>
             </a>
           </div>
           <a className="hero-jump" href="#try">
